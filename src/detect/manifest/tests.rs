@@ -1086,6 +1086,59 @@ fn claude_background_shell_counter_reads_comma_separated_footer() {
     }
 }
 
+/// The bottom of a Codex 0.173.0 screen read with `herdr agent read --source detection`,
+/// `status` the line above the prompt.
+fn codex_screen(status: &str) -> String {
+    format!(
+        "• わせにちゃん、sleep 900 をバックグラウンド端末で起動したよ。\n\n  Worked for 14s • 7:42 PM\n\n\n{status}\n\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol medium · Context 4% used · weekly 99% left · Standard\n  ← for agents · ? for shortcuts\n"
+    )
+}
+
+#[test]
+fn codex_background_shell_counter_reads_background_terminals() {
+    for (status, expected) in [
+        (
+            "  1 background terminal running · /ps to view · /stop to close",
+            1,
+        ),
+        (
+            "  2 background terminals running · /ps to view · /stop to close",
+            2,
+        ),
+    ] {
+        // The count is read, and the title still decides the state.
+        let result = osc_explain(Agent::Codex, &codex_screen(status), "project", "");
+        assert_eq!(result.background_shells, Some(expected), "{status}");
+        assert_codex_title_idle_fallback(&result);
+    }
+}
+
+#[test]
+fn codex_live_turn_with_background_terminals_remains_working() {
+    let screen = codex_screen(
+        "• Working (26s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close",
+    );
+    let result = osc_explain(Agent::Codex, &screen, "project", "");
+    assert_eq!(result.background_shells, Some(2));
+    assert_eq!(result.state, AgentState::Working);
+    assert!(result.visible_working);
+}
+
+#[test]
+fn codex_background_shell_counter_ignores_transcript_and_prompt_text() {
+    for screen in [
+        codex_screen(""),
+        // A quoted footer in the transcript is not the live line above the prompt.
+        codex_screen("  1 background terminal running · /ps to view · /stop to close\n\n• done"),
+        "  0 background terminals running · /ps to view\n\n› Ask Codex to do anything\n".into(),
+        "› 2 background terminals running · /ps to view\n\n  ← for agents · ? for shortcuts\n"
+            .into(),
+    ] {
+        let result = osc_explain(Agent::Codex, &screen, "", "");
+        assert_eq!(result.background_shells, None, "{screen}");
+    }
+}
+
 #[test]
 fn claude_live_turn_with_background_shell_remains_working() {
     let screen = concat!(

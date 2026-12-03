@@ -101,8 +101,8 @@ pub(crate) fn agent_rows_folded(
     state_text: &str,
     folded: bool,
 ) -> AgentRows {
-    let fold_enabled = config.fold_enabled();
-    let configured = if folded && fold_enabled {
+    let folded = folded && config.fold_enabled();
+    let configured = if folded {
         &config.folded_rows
     } else {
         config.rows_for_agent(context.canonical_agent)
@@ -154,14 +154,18 @@ pub(crate) fn agent_rows_folded(
                     .position(|token| token.kind == ResolvedTokenKind::StateIcon)
                     .map(|icon| (index, icon))
             }) {
-                // A line without state_text (a folded row) is filled from the left and cut at
-                // the end, so the count follows the state it belongs to instead of the title.
-                let status = sources[target].iter().position(|token| {
-                    matches!(token.parts().0, AgentSidebarToken::Custom(name) if name == "agent_status")
-                });
-                let at = status.map_or(icon + 1, |status| {
-                    resolve_agent_row(&sources[target][..=status], &context, state_text).len()
-                });
+                // A folded line is filled from the left and cut at the end, so there the count
+                // follows the state it belongs to instead of the title.
+                let at = if folded {
+                    let status = sources[target].iter().position(|token| {
+                        matches!(token.parts().0, AgentSidebarToken::Custom(name) if name == "agent_status")
+                    });
+                    status.map_or(icon + 1, |status| {
+                        resolve_agent_row(&sources[target][..=status], &context, state_text).len()
+                    })
+                } else {
+                    rows[target].len()
+                };
                 rows[target].insert(at, shells);
             }
         }
@@ -1149,6 +1153,30 @@ pi = [["$gone"], ["state_text"], ["$title"]]
                 ResolvedTokenKind::StateIcon,
                 ResolvedTokenKind::BackgroundShells("1 shell".into()),
                 ResolvedTokenKind::TerminalTitle("long title".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unfolded_row_without_state_text_keeps_background_shells_at_its_end() {
+        let config: AgentsSidebarConfig = toml::from_str(
+            "rows = [[\"state_icon\", \"$agent_status\", \"terminal_title_stripped\"]]\n\
+             folded_rows = [[\"state_icon\", \"$agent_status\"]]\n",
+        )
+        .unwrap();
+        let mut entry = with_tokens(&[("agent_status", "idle"), ("background_shells", "1 shell")]);
+        entry.terminal_title_stripped = Some("long title".into());
+        let rows = agent_rows_folded(&config, context(&entry), "idle", false);
+        assert_eq!(
+            rows.rows[0]
+                .iter()
+                .map(|token| token.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::Custom("idle".into()),
+                ResolvedTokenKind::TerminalTitle("long title".into()),
+                ResolvedTokenKind::BackgroundShells("1 shell".into()),
             ]
         );
     }

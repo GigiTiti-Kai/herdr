@@ -446,6 +446,7 @@ fn bundled_manifests_keep_fork_only_rules() {
         (Agent::Claude, "background_agents_working"),
         (Agent::Hermes, "background_subagents_working"),
         (Agent::Codex, "trust_directory"),
+        (Agent::Codex, "background_shell_count"),
     ] {
         let manifest = bundled_manifest(agent).unwrap();
         assert!(

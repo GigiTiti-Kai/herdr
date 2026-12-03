@@ -735,6 +735,13 @@ pub(super) fn agent_row(
         .and_then(crate::detect::parse_agent_label);
     // Holds no borrow of `tokens`, so the map can change between the footer and the rows.
     let no_tokens = HashMap::new();
+    // An agent that keeps the folder as its terminal title (Agy) can still be named by
+    // whatever reports its session title for it.
+    let session_title = agent
+        .tokens
+        .iter()
+        .find_map(|(name, title)| (name == "session_title").then_some(title.as_str()))
+        .filter(|title| !title.trim().is_empty());
     let base = crate::ui::AgentTokenContext {
         machine,
         workspace: &workspace.label,
@@ -744,8 +751,8 @@ pub(super) fn agent_row(
             .as_deref()
             .or_else(|| pane.and_then(|pane| pane.label.as_deref())),
         agent_label,
-        terminal_title: agent.terminal_title.as_deref(),
-        terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
+        terminal_title: session_title.or(agent.terminal_title.as_deref()),
+        terminal_title_stripped: session_title.or(agent.terminal_title_stripped.as_deref()),
         canonical_agent,
         tokens: &no_tokens,
     };
@@ -1693,6 +1700,47 @@ fold_toggle_token = "$group"
             lines.iter().any(|line| line.trim() == "custom"),
             "{lines:?}"
         );
+    }
+
+    /// One card showing only its terminal title, with the folder as that title.
+    fn session_title_lines(session_title: Option<&str>) -> Vec<String> {
+        let (snapshot, config) =
+            token_space(1, r#"rows = [["terminal_title_stripped"]]"#, |_, agent| {
+                agent.terminal_title = Some("~/projects/auto-teikeikun".into());
+                agent.terminal_title_stripped = Some("~/projects/auto-teikeikun".into());
+                if let Some(title) = session_title {
+                    agent.tokens.push(("session_title".into(), title.into()));
+                }
+            });
+        panel_lines(&snapshot, &config, None)
+    }
+
+    #[test]
+    fn a_reported_session_title_replaces_the_terminal_title() {
+        let lines = session_title_lines(Some("Reply Study Command"));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.trim() == "Reply Study Command"),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("~/projects")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_session_title_keeps_the_terminal_title() {
+        for title in [None, Some(""), Some("  ")] {
+            let lines = session_title_lines(title);
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.trim() == "~/projects/auto-teikeikun"),
+                "{title:?}: {lines:?}"
+            );
+        }
     }
 
     #[test]

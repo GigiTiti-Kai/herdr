@@ -447,6 +447,7 @@ fn bundled_manifests_keep_fork_only_rules() {
         (Agent::Hermes, "background_subagents_working"),
         (Agent::Codex, "trust_directory"),
         (Agent::Codex, "background_shell_count"),
+        (Agent::Antigravity, "background_shell_count"),
     ] {
         let manifest = bundled_manifest(agent).unwrap();
         assert!(
@@ -1136,6 +1137,85 @@ fn codex_background_shell_counter_ignores_transcript_and_prompt_text() {
             .into(),
     ] {
         let result = osc_explain(Agent::Codex, &screen, "", "");
+        assert_eq!(result.background_shells, None, "{screen}");
+    }
+}
+
+/// The bottom of an Antigravity CLI 1.5.23 screen read with
+/// `herdr agent read --source detection`: `above` the turn above the prompt
+/// box, `panel` the background task rows under it (none when empty).
+fn agy_screen(above: &str, panel: &str) -> String {
+    let rule = "─".repeat(40);
+    if panel.is_empty() {
+        format!("{above}{rule}\n>\n{rule}\n")
+    } else {
+        format!("{above}{rule}\n>\n{rule}\n{panel}{rule}\n")
+    }
+}
+
+const AGY_TURN: &str = "● Bash(sleep 700) (ctrl+o to expand)\n\n  OK\n\n";
+
+#[test]
+fn agy_background_shell_counter_counts_panel_rows() {
+    for (panel, expected) in [
+        ("  ● [01:34:24] sleep 600 running\n", 1),
+        (
+            "  ● [01:34:46] sleep 700 running\n  ○ [01:34:45] sleep 30 running\n  ● [01:28:09] 3m timer running\n",
+            3,
+        ),
+        (
+            "  ● [01:38:42] sleep 905 && echo aaaaaaaaaaaaaaaaaaaa... running\n  ● [01:35:55] sleep 804 running\n  ● [01:35:54] sleep 803 running\n  ● [01:35:54] sleep 802 running\n  ↓ 4 more\n",
+            8,
+        ),
+    ] {
+        let screen = agy_screen(AGY_TURN, panel);
+        let result = explain(Agent::Antigravity, &screen);
+        assert_eq!(result.background_shells, Some(expected), "{panel}");
+        assert_eq!(result.state, AgentState::Idle, "{panel}");
+        assert_eq!(
+            background_shells_with_input(
+                Agent::Antigravity,
+                DetectionInput {
+                    screen: &screen,
+                    osc_title: "",
+                    osc_progress: "",
+                },
+            ),
+            Some(expected),
+            "auxiliary-only observer: {panel}",
+        );
+    }
+}
+
+#[test]
+fn agy_live_turn_with_background_shells_remains_working() {
+    let screen = agy_screen(
+        "> Run \"sleep 25\" in the foreground\n⣷  Running command...\n└ Tip: Use /help to see all commands.\n",
+        "  ● [01:35:55] sleep 804 running\n  ● [01:35:54] sleep 803 running\n  ● [01:35:54] sleep 802 running\n  ● [01:35:53] sleep 801 running\n  ↓ 3 more\n",
+    );
+    let result = explain(Agent::Antigravity, &screen);
+    assert_eq!(result.background_shells, Some(7));
+    assert_eq!(result.state, AgentState::Working);
+}
+
+#[test]
+fn agy_background_shell_counter_ignores_transcript_and_prompt_text() {
+    for screen in [
+        agy_screen(AGY_TURN, ""),
+        // A row-shaped line in the turn above the prompt box is not the panel.
+        agy_screen("  ● [01:34:24] sleep 600 running\n\n", ""),
+        agy_screen(
+            "  The background command sleep 30 has completed (exit code 0).\n\n",
+            "",
+        ),
+        "─────\n> ● [01:34:24] sleep 600 running\n─────\n".into(),
+        // A count past u32 is not a count.
+        agy_screen(
+            AGY_TURN,
+            "  ● [01:34:24] sleep 600 running\n  ↓ 4294967295 more\n",
+        ),
+    ] {
+        let result = explain(Agent::Antigravity, &screen);
         assert_eq!(result.background_shells, None, "{screen}");
     }
 }

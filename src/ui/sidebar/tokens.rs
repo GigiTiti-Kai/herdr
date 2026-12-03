@@ -101,8 +101,8 @@ pub(crate) fn agent_rows_folded(
     state_text: &str,
     folded: bool,
 ) -> AgentRows {
-    let fold_enabled = config.fold_enabled();
-    let configured = if folded && fold_enabled {
+    let folded = folded && config.fold_enabled();
+    let configured = if folded {
         &config.folded_rows
     } else {
         config.rows_for_agent(context.canonical_agent)
@@ -113,6 +113,8 @@ pub(crate) fn agent_rows_folded(
     });
     let mut toggle_row = None;
     let mut rows: Vec<Vec<ResolvedToken>> = Vec::new();
+    // The configured row each kept row came from, to find its status token later.
+    let mut sources: Vec<&[AgentSidebarToken]> = Vec::new();
     for row in configured {
         let resolved = resolve_agent_row(row, &context, state_text);
         if resolved.is_empty() {
@@ -130,6 +132,7 @@ pub(crate) fn agent_rows_folded(
             toggle_row = Some(rows.len());
         }
         rows.push(resolved);
+        sources.push(row);
     }
     if !explicit_shells {
         if let Some(count) = context
@@ -137,23 +140,33 @@ pub(crate) fn agent_rows_folded(
             .get("background_shells")
             .filter(|count| !count.is_empty())
         {
-            let target = rows
-                .iter()
-                .position(|row| {
-                    row.iter()
-                        .any(|token| matches!(token.kind, ResolvedTokenKind::StateText(_)))
-                })
-                .or_else(|| {
-                    rows.iter().position(|row| {
-                        row.iter()
-                            .any(|token| token.kind == ResolvedTokenKind::StateIcon)
+            let shells = ResolvedToken::new(
+                ResolvedTokenKind::BackgroundShells(count.clone()),
+                SidebarTokenStyle::default(),
+            );
+            if let Some(target) = rows.iter().position(|row| {
+                row.iter()
+                    .any(|token| matches!(token.kind, ResolvedTokenKind::StateText(_)))
+            }) {
+                rows[target].push(shells);
+            } else if let Some((target, icon)) = rows.iter().enumerate().find_map(|(index, row)| {
+                row.iter()
+                    .position(|token| token.kind == ResolvedTokenKind::StateIcon)
+                    .map(|icon| (index, icon))
+            }) {
+                // A folded line is filled from the left and cut at the end, so there the count
+                // follows the state it belongs to instead of the title.
+                let at = if folded {
+                    let status = sources[target].iter().position(|token| {
+                        matches!(token.parts().0, AgentSidebarToken::Custom(name) if name == "agent_status")
+                    });
+                    status.map_or(icon + 1, |status| {
+                        resolve_agent_row(&sources[target][..=status], &context, state_text).len()
                     })
-                });
-            if let Some(target) = target {
-                rows[target].push(ResolvedToken::new(
-                    ResolvedTokenKind::BackgroundShells(count.clone()),
-                    SidebarTokenStyle::default(),
-                ));
+                } else {
+                    rows[target].len()
+                };
+                rows[target].insert(at, shells);
             }
         }
     }
@@ -1096,5 +1109,87 @@ pi = [["$gone"], ["state_text"], ["$title"]]
                 assert_eq!(result.toggle_row, None);
             }
         }
+    }
+
+    /// The folded line of a card with one background shell, `folded_line` as its second row.
+    fn folded_shell_line(folded_line: &str) -> Vec<ResolvedTokenKind> {
+        let config: AgentsSidebarConfig = toml::from_str(&format!(
+            "rows = [[\"$title\"], [\"state_text\"]]\n\
+             folded_rows = [[\"$title\"], {folded_line}]\n\
+             fold_toggle_token = \"$title\"\n"
+        ))
+        .unwrap();
+        let mut entry = with_tokens(&[
+            ("title", "space"),
+            ("agent_status", "idle"),
+            ("background_shells", "1 shell"),
+        ]);
+        entry.terminal_title_stripped = Some("long title".into());
+        let folded = agent_rows_folded(&config, context(&entry), "idle", true);
+        folded.rows[1]
+            .iter()
+            .map(|token| token.kind.clone())
+            .collect()
+    }
+
+    #[test]
+    fn folded_row_puts_background_shells_right_after_the_status_token() {
+        assert_eq!(
+            folded_shell_line(r#"["state_icon", "$agent_status", "terminal_title_stripped"]"#),
+            vec![
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::Custom("idle".into()),
+                ResolvedTokenKind::BackgroundShells("1 shell".into()),
+                ResolvedTokenKind::TerminalTitle("long title".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn folded_row_without_a_status_token_puts_background_shells_after_the_state_icon() {
+        assert_eq!(
+            folded_shell_line(r#"["state_icon", "terminal_title_stripped"]"#),
+            vec![
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::BackgroundShells("1 shell".into()),
+                ResolvedTokenKind::TerminalTitle("long title".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unfolded_row_without_state_text_keeps_background_shells_at_its_end() {
+        let config: AgentsSidebarConfig = toml::from_str(
+            "rows = [[\"state_icon\", \"$agent_status\", \"terminal_title_stripped\"]]\n\
+             folded_rows = [[\"state_icon\", \"$agent_status\"]]\n",
+        )
+        .unwrap();
+        let mut entry = with_tokens(&[("agent_status", "idle"), ("background_shells", "1 shell")]);
+        entry.terminal_title_stripped = Some("long title".into());
+        let rows = agent_rows_folded(&config, context(&entry), "idle", false);
+        assert_eq!(
+            rows.rows[0]
+                .iter()
+                .map(|token| token.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                ResolvedTokenKind::StateIcon,
+                ResolvedTokenKind::Custom("idle".into()),
+                ResolvedTokenKind::TerminalTitle("long title".into()),
+                ResolvedTokenKind::BackgroundShells("1 shell".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_with_state_text_still_gets_background_shells_at_its_end() {
+        assert_eq!(
+            folded_shell_line(r#"["state_text", "terminal_title_stripped"]"#),
+            vec![
+                ResolvedTokenKind::StateText("idle".into()),
+                ResolvedTokenKind::TerminalTitle("long title".into()),
+                ResolvedTokenKind::BackgroundShells("1 shell".into()),
+            ]
+        );
     }
 }

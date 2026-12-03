@@ -1,7 +1,7 @@
 id = "codex"
-version = "2026.10.17.2"
+version = "2026.12.03.1"
 min_engine_version = 3
-updated_at = "2026-10-17T00:00:00Z"
+updated_at = "2026-12-03T00:00:00Z"
 
 [[rules]]
 id = "osc_title_blocked"
@@ -159,3 +159,14 @@ not = [
   { regex = ['(?:^| )[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: |$)'] },
   { contains = ["Action Required"] },
 ]
+
+[[rules]]
+id = "background_shell_count"
+state = "idle"
+priority = 50
+region = "before_current_prompt_marker"
+# Background terminals are not foreground evidence: this rule sits below the
+# title idle rule so the title still decides the state, and only counts. The
+# count line is the last one above the prompt, alone when idle and after the
+# timer while a turn runs; a quoted copy higher up the transcript is not it.
+regex = ['(?m)^(?:[ \t]+|[•◦][ \t]+[^\r\n]* · )(?P<background_shells>[1-9][0-9]*) background terminals? running · /ps to view(?: · [^\r\n]*)?\s*\z']

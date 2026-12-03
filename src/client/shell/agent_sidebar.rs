@@ -1737,6 +1737,24 @@ fold_toggle_token = "$group"
     }
 
     #[test]
+    fn folded_card_keeps_background_shells_when_the_title_is_long() {
+        let rows = r#"
+rows = [["$group"]]
+folded_rows = [["$group"], ["state_icon", "$agent_status", "terminal_title_stripped"]]
+fold_toggle_token = "$group"
+"#;
+        let (snapshot, config) = token_space(1, rows, |_, agent| {
+            agent.terminal_title_stripped = Some("/gen-template 7キャラ テンプレート作成".into());
+            agent
+                .tokens
+                .push(("background_shells".into(), "1 shell".into()));
+        });
+        let folds = HashMap::from([("ws_1".to_string(), true)]);
+        let line = panel_lines_at(&snapshot, &config, Some(&folds), 30)[1].clone();
+        assert!(line.contains("idle · 1 shell · /gen"), "{line}");
+    }
+
+    #[test]
     fn folded_row_reads_like_the_design_sample() {
         let rows = r#"
 rows = [["$group"]]

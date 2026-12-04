@@ -1167,6 +1167,11 @@ fn agy_background_shell_counter_counts_panel_rows() {
             "  ● [01:38:42] sleep 905 && echo aaaaaaaaaaaaaaaaaaaa... running\n  ● [01:35:55] sleep 804 running\n  ● [01:35:54] sleep 803 running\n  ● [01:35:54] sleep 802 running\n  ↓ 4 more\n",
             8,
         ),
+        // Only the exact word "timer" marks a timer row.
+        (
+            "  ● [01:40:00] make build running\n  ● [01:40:01] sleep time running\n  ● [01:40:02] sleep timers running\n",
+            3,
+        ),
     ] {
         let screen = agy_screen(AGY_TURN, panel);
         let result = explain(Agent::Antigravity, &screen);
@@ -1211,6 +1216,12 @@ fn agy_background_shell_counter_ignores_transcript_and_prompt_text() {
         "─────\n> ● [01:34:24] sleep 600 running\n─────\n".into(),
         // A Schedule timer is not a shell.
         agy_screen(AGY_TURN, "  ● [01:28:09] 3m timer running\n"),
+        // A fold with no shell row above it is not a task list.
+        agy_screen(AGY_TURN, "  ↓ 12 more\n"),
+        agy_screen(
+            AGY_TURN,
+            "  ● [01:28:09] 3m timer running\n  ● [01:28:08] 5m timer running\n  ● [01:28:07] 7m timer running\n  ● [01:28:06] 9m timer running\n  ↓ 2 more\n",
+        ),
         // A count past u32 is not a count.
         agy_screen(
             AGY_TURN,

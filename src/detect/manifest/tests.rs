@@ -1161,7 +1161,7 @@ fn agy_background_shell_counter_counts_panel_rows() {
         ("  ● [01:34:24] sleep 600 running\n", 1),
         (
             "  ● [01:34:46] sleep 700 running\n  ○ [01:34:45] sleep 30 running\n  ● [01:28:09] 3m timer running\n",
-            3,
+            2,
         ),
         (
             "  ● [01:38:42] sleep 905 && echo aaaaaaaaaaaaaaaaaaaa... running\n  ● [01:35:55] sleep 804 running\n  ● [01:35:54] sleep 803 running\n  ● [01:35:54] sleep 802 running\n  ↓ 4 more\n",
@@ -1209,6 +1209,8 @@ fn agy_background_shell_counter_ignores_transcript_and_prompt_text() {
             "",
         ),
         "─────\n> ● [01:34:24] sleep 600 running\n─────\n".into(),
+        // A Schedule timer is not a shell.
+        agy_screen(AGY_TURN, "  ● [01:28:09] 3m timer running\n"),
         // A count past u32 is not a count.
         agy_screen(
             AGY_TURN,

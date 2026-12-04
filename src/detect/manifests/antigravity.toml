@@ -1,7 +1,7 @@
 id = "agy"
-version = "2026.10.05.1"
+version = "2026.12.04.1"
 min_engine_version = 1
-updated_at = "2026-10-05T00:00:00Z"
+updated_at = "2026-12-04T00:00:00Z"
 aliases = ["antigravity", "antigravity-cli"]
 
 # Evidence: Antigravity CLI 1.2.17 live pane reads, plus reporter captures
@@ -78,3 +78,20 @@ priority = 100
 region = "bottom_non_empty_lines(12)"
 visible_working = true
 line_regex = ['^\s*[\u2801-\u28FF]+\s+\S']
+
+# Antigravity CLI 1.5.23 lists running background shells and timers in a
+# panel between the prompt box and a closing rule, newest first, one
+# "● [HH:MM:SS] <command or timer> running" row each. Past four rows the
+# rest fold into "↓ N more". Finished tasks leave the panel. Schedule timers
+# ("3m timer running") are not shells and do not count, except folded into
+# "↓ N more" where they cannot be told apart. The fold counts only below a
+# counted shell row, so a lone "↓ N more" is no count. The panel is not foreground
+# evidence: this idle rule sits below the working and blocked rules and only
+# counts. The regex has no lookahead, so the last word before "running" is
+# spelled out as any word but "timer".
+[[rules]]
+id = "background_shell_count"
+state = "idle"
+priority = 50
+region = "prompt_box_body"
+line_regex = ['^\s*(?:[●○]\s+\[[^\]]+\]\s+(?:\S.*\s)?(?:\S{1,4}|\S{6,}|[^t\s]\S{4}|t[^i\s]\S{3}|ti[^m\s]\S{2}|tim[^e\s]\S|time[^r\s])\s+running|↓\s+(?P<background_shell_rows>[1-9]\d*)\s+more)\s*$']

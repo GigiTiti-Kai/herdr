@@ -1264,9 +1264,10 @@ fn compile_manifest(manifest: &AgentManifest) -> Result<Vec<CompiledRule>, Strin
                         .map(|regex| (regex, false))
                         .chain(gate.line_regex.iter().map(|regex| (regex, true)))
                         .filter(|(regex, _)| {
-                            regex
-                                .capture_names()
-                                .any(|name| name == Some("background_shells"))
+                            regex.capture_names().any(|name| {
+                                name == Some("background_shells")
+                                    || name == Some(BACKGROUND_SHELL_ROWS)
+                            })
                         })
                         .map(|(regex, line_based)| (regex.clone(), line_based))
                         .collect();
@@ -1280,10 +1281,23 @@ fn compile_manifest(manifest: &AgentManifest) -> Result<Vec<CompiledRule>, Strin
         .collect()
 }
 
+/// A capture that counts rows instead of reading one number: every line the
+/// regex matches counts once, or adds the number the group captures there
+/// (an agent's task list that folds its tail into "N more"). A fold counts
+/// only below at least one counted row, so a lone "N more" elsewhere is not a
+/// task list.
+const BACKGROUND_SHELL_ROWS: &str = "background_shell_rows";
+
 fn captured_background_shells(rule: &CompiledRule, text: &str) -> Option<u32> {
     rule.background_shells
         .iter()
         .find_map(|(regex, line_based)| {
+            if regex
+                .capture_names()
+                .any(|name| name == Some(BACKGROUND_SHELL_ROWS))
+            {
+                return background_shell_rows(regex, text);
+            }
             let capture = |text: &str| {
                 regex
                     .captures(text)?
@@ -1299,6 +1313,24 @@ fn captured_background_shells(rule: &CompiledRule, text: &str) -> Option<u32> {
                 capture(text)
             }
         })
+}
+
+fn background_shell_rows(regex: &Regex, text: &str) -> Option<u32> {
+    let (rows, folded) = text
+        .lines()
+        .try_fold((0u32, 0u32), |(rows, folded), line| {
+            let Some(captures) = regex.captures(line) else {
+                return Some((rows, folded));
+            };
+            match captures.name(BACKGROUND_SHELL_ROWS).map(|m| m.as_str()) {
+                None | Some("") => Some((rows.checked_add(1)?, folded)),
+                Some(count) => Some((rows, folded.checked_add(count.parse::<u32>().ok()?)?)),
+            }
+        })?;
+    if rows == 0 {
+        return None;
+    }
+    rows.checked_add(folded)
 }
 
 fn compile_gate(gate: &ManifestGate) -> Result<CompiledGate, String> {

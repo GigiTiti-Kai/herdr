@@ -58,6 +58,13 @@ impl SessionWriter {
         crate::logging::session_saved(&self.path, snapshot.workspaces.len());
     }
 
+    /// Keeps a pane-exit checkpoint's layout and history, but not a number handed out after it.
+    pub(crate) fn save_workspace_counter(&mut self, next: u64) {
+        if let Err(err) = super::io::save_workspace_counter_to_path(&self.path, next) {
+            crate::logging::session_save_failed(&self.path, &err.to_string());
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         let result = self.preserve_unloaded().and_then(|()| {
             self.preserve_snapshot_history();

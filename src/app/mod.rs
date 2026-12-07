@@ -581,6 +581,7 @@ impl App {
             host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
+            workspace_removed: false,
             terminal_runtime_shutdowns: Vec::new(),
         };
 
@@ -3300,12 +3301,16 @@ mod tests {
         });
         assert!(app.state.workspaces.is_empty());
         assert!(app.ensure_default_workspace());
+        let replacement =
+            crate::workspace::public_workspace_number(&app.state.workspaces[0].id).unwrap();
 
         app.save_session_on_shutdown();
 
         let snapshot = crate::persist::load().expect("checkpointed session should survive");
         assert_eq!(snapshot.workspaces.len(), 1);
         assert_eq!(snapshot.workspaces[0].tabs[0].panes.len(), 2);
+        // The restart restores the checkpoint, but must not hand out the replacement's number.
+        assert!(snapshot.next_workspace_number > replacement as u64);
 
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);
@@ -3386,6 +3391,36 @@ mod tests {
         // No debounce wait: a crash right after the reply must not lose the number.
         let snapshot = crate::persist::load().expect("session saved on workspace creation");
         assert!(snapshot.next_workspace_number > number as u64);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[tokio::test]
+    async fn a_closed_workspace_is_off_disk_before_the_next_save_deadline() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("closed-workspace-saved-at-once");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        let closed = app
+            .create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        let closed_id = app.state.workspaces[closed].id.clone();
+        app.state.close_workspaces(vec![closed]);
+        app.sync_session_save_schedule();
+
+        // No debounce wait: a crash right after the close must not bring it back.
+        let snapshot = crate::persist::load().expect("session saved on workspace close");
+        assert!(snapshot
+            .workspaces
+            .iter()
+            .all(|ws| ws.id.as_deref() != Some(closed_id.as_str())));
+        assert_eq!(snapshot.workspaces.len(), 1);
 
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);

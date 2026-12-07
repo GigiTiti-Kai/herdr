@@ -162,6 +162,7 @@ impl App {
             self.state.mode = Mode::Terminal;
         }
         if keep_pane_exit_checkpoint {
+            self.save_workspace_counter_now();
             self.schedule_session_save();
         } else {
             // A crash inside the save debounce would let the restart hand this

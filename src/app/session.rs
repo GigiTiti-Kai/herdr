@@ -19,9 +19,16 @@ impl App {
     }
 
     pub(crate) fn sync_session_save_schedule(&mut self) {
+        let workspace_removed = std::mem::take(&mut self.state.workspace_removed);
         if self.state.session_dirty {
             self.state.session_dirty = false;
-            self.schedule_session_save();
+            if workspace_removed {
+                // A crash inside the save debounce would bring a closed workspace
+                // (and its ids) back on the restart.
+                self.save_session_now();
+            } else {
+                self.schedule_session_save();
+            }
         }
     }
 
@@ -102,6 +109,24 @@ impl App {
         run_session_save_job(self.capture_session_save_job(), &self.session_writer);
         self.pane_exit_checkpoint_pending = false;
         self.session_save_deadline = None;
+    }
+
+    /// Saves only the workspace counter, so a pane-exit checkpoint stays what a restart restores.
+    pub(super) fn save_workspace_counter_now(&mut self) {
+        if !self.policy.persist_session {
+            return;
+        }
+        if let Some(thread) = self.session_save_thread.take() {
+            let _ = thread.join();
+        }
+        match self.session_writer.lock() {
+            Ok(mut writer) => {
+                writer.save_workspace_counter(crate::workspace::next_workspace_number())
+            }
+            Err(err) => {
+                tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
+            }
+        }
     }
 
     pub(crate) fn checkpoint_session_before_pane_exit(&mut self) {

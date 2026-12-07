@@ -1335,7 +1335,12 @@ impl App {
 
         self.state.remove_alias_shadowed_by_new_pane(moved_pane_id);
         self.state.mark_session_dirty();
-        self.schedule_session_save();
+        if created_workspace.is_some() {
+            // The new workspace number must be on disk before its ids are returned.
+            self.save_session_now();
+        } else {
+            self.schedule_session_save();
+        }
         let Some(pane) = self.pane_info(target_ws_idx, moved_pane_id) else {
             return encode_error(id, "pane_move_failed", "moved pane is unavailable");
         };

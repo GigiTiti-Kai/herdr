@@ -3368,6 +3368,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(config_home);
     }
 
+    #[tokio::test]
+    async fn a_new_workspace_number_is_on_disk_before_its_ids_are_returned() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("new-workspace-saved-at-once");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        let ws_idx = app
+            .create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        let number =
+            crate::workspace::public_workspace_number(&app.state.workspaces[ws_idx].id).unwrap();
+
+        // No debounce wait: a crash right after the reply must not lose the number.
+        let snapshot = crate::persist::load().expect("session saved on workspace creation");
+        assert!(snapshot.next_workspace_number > number as u64);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
     #[test]
     fn durable_mutation_after_pane_exit_checkpoint_wins_on_shutdown() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();

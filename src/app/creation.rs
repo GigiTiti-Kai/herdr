@@ -129,6 +129,11 @@ impl App {
         focus: bool,
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<usize> {
+        // Only ensure_default_workspace replaces the last workspace right after a
+        // pane-exit checkpoint; read before the creation below marks the session dirty.
+        let keep_pane_exit_checkpoint = self.state.workspaces.is_empty()
+            && self.pane_exit_checkpoint_pending
+            && !self.state.session_dirty;
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let (ws, terminal, runtime) = Workspace::new_with_extra_env(
             initial_cwd,
@@ -156,7 +161,13 @@ impl App {
             self.state.switch_workspace(idx);
             self.state.mode = Mode::Terminal;
         }
-        self.schedule_session_save();
+        if keep_pane_exit_checkpoint {
+            self.schedule_session_save();
+        } else {
+            // A crash inside the save debounce would let the restart hand this
+            // workspace's number (and its pane ids) to another workspace.
+            self.save_session_now();
+        }
         Ok(idx)
     }
 

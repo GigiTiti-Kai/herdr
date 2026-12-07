@@ -995,10 +995,11 @@ impl App {
         request: crate::api::schema::Request,
     ) -> String {
         let response = self.dispatch_api_request(request);
-        if self.state.workspace_removed {
-            // Save before the reply: a crash right after it must not bring the
-            // closed workspace (and its pane ids) back on the restart.
-            self.sync_session_save_schedule();
+        if std::mem::take(&mut self.state.workspace_ids_changed) {
+            // Save before the reply: a crash right after it must not bring a closed
+            // workspace back, nor lose a new one's label or membership.
+            self.state.session_dirty = false;
+            let _ = self.save_session_now();
         }
         response
     }

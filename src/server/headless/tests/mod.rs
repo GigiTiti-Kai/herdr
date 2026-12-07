@@ -4968,7 +4968,7 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
             agent: "codex".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("previous-session").unwrap(),
         });
-        server.app.save_session_now();
+        assert!(server.app.save_session_now());
         // Leave both the extra pane and new resume identity unsaved. The real
         // server loop must write them rather than merely retain the old file.
         let other_pane =

@@ -501,6 +501,8 @@ impl App {
             return;
         };
         self.emit_worktree_created_event(ws_idx, worktree.clone());
+        // This reply skips the API request path, so save its label and membership here.
+        let _ = self.save_session_now();
         let tab_idx = self.state.workspaces[ws_idx].active_tab;
         let response = encode_success(
             api.id,
@@ -627,6 +629,9 @@ impl App {
             worktree,
             result.forced,
         );
+        // This reply skips the API request path: a crash right after it must not
+        // bring the closed workspace (and its pane ids) back on the restart.
+        let _ = self.save_session_now();
         let response = encode_success(
             api.id,
             ResponseResult::WorktreeRemoved {

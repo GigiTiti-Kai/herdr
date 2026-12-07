@@ -161,14 +161,25 @@ impl App {
             self.state.switch_workspace(idx);
             self.state.mode = Mode::Terminal;
         }
-        if keep_pane_exit_checkpoint {
-            self.save_workspace_counter_now();
+        // A crash inside the save debounce, or a failed save, would let the restart
+        // hand this workspace's number (and its pane ids) to another workspace.
+        let saved = if keep_pane_exit_checkpoint {
+            let saved = self.save_workspace_counter_now();
             self.schedule_session_save();
+            saved
         } else {
-            // A crash inside the save debounce would let the restart hand this
-            // workspace's number (and its pane ids) to another workspace.
-            self.save_session_now();
+            self.save_session_now()
+        };
+        if !saved {
+            self.state.close_workspaces(vec![idx]);
+            self.shutdown_detached_terminal_runtimes();
+            self.state.workspace_ids_changed = false;
+            return Err(std::io::Error::other(
+                "could not save the session, so the workspace was not kept",
+            ));
         }
+        // Save again before the reply, once the caller has set a label or membership.
+        self.state.workspace_ids_changed = !keep_pane_exit_checkpoint;
         Ok(idx)
     }
 

@@ -1217,7 +1217,7 @@ impl App {
         let mut closed_workspace_id = None;
         if source_workspace_empty && cross_workspace {
             self.state.workspaces.remove(source_ws_idx);
-            self.state.workspace_removed = true;
+            self.state.workspace_ids_changed = true;
             closed_workspace_id = Some(previous_workspace_id.clone());
             if self.state.workspaces.is_empty() {
                 self.state.active = None;
@@ -1338,7 +1338,13 @@ impl App {
         self.state.mark_session_dirty();
         if created_workspace.is_some() {
             // The new workspace number must be on disk before its ids are returned.
-            self.save_session_now();
+            if !self.save_session_now() {
+                return encode_error(
+                    id,
+                    "session_save_failed",
+                    "moved the pane, but could not save the session with its new workspace",
+                );
+            }
         } else {
             self.schedule_session_save();
         }

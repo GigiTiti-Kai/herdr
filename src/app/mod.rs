@@ -3338,7 +3338,31 @@ mod tests {
         }
         app.save_session_on_shutdown();
 
-        assert!(crate::persist::load().is_none());
+        let snapshot = crate::persist::load().expect("empty session keeps the id counter");
+        assert!(snapshot.workspaces.is_empty());
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[test]
+    fn closing_the_last_workspace_keeps_its_number_for_the_restart() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("closed-last-workspace");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        let closed = crate::workspace::generate_workspace_id();
+        let closed_number = crate::workspace::public_workspace_number(&closed).unwrap() as u64;
+        // The last workspace was closed: nothing but the counter remembers its number.
+        app.state.workspaces.clear();
+        app.save_session_now();
+
+        let snapshot = crate::persist::load().expect("empty session must still be saved");
+        assert!(snapshot.workspaces.is_empty());
+        assert!(snapshot.next_workspace_number > closed_number);
 
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);

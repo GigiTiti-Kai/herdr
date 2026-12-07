@@ -38,7 +38,9 @@ impl App {
     }
 
     fn capture_session_save_job(&self) -> SessionSaveJob {
-        if self.state.workspaces.is_empty() {
+        // An empty session still saves once a number was handed out, so a restart
+        // does not give a closed workspace's id (and its pane ids) to a new one.
+        if self.state.workspaces.is_empty() && crate::workspace::next_workspace_number() <= 1 {
             SessionSaveJob::Clear
         } else {
             let snapshot = crate::persist::capture(

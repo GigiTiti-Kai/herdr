@@ -994,6 +994,16 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
+        let response = self.dispatch_api_request(request);
+        if self.state.workspace_removed {
+            // Save before the reply: a crash right after it must not bring the
+            // closed workspace (and its pane ids) back on the restart.
+            self.sync_session_save_schedule();
+        }
+        response
+    }
+
+    fn dispatch_api_request(&mut self, request: crate::api::schema::Request) -> String {
         self.sync_pending_terminal_titles();
         use crate::api::schema::{
             ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,

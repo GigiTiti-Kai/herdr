@@ -3426,6 +3426,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(config_home);
     }
 
+    #[tokio::test]
+    async fn workspace_close_api_saves_before_it_answers() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("workspace-close-api-saved");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        let closed = app
+            .create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        let closed_id = app.state.workspaces[closed].id.clone();
+        let response =
+            app.handle_api_request_after_internal_events_drained(crate::api::schema::Request {
+                id: "close".into(),
+                method: crate::api::schema::Method::WorkspaceClose(
+                    crate::api::schema::WorkspaceCloseParams {
+                        workspace_id: app.public_workspace_id(closed),
+                        close_group: false,
+                    },
+                ),
+            });
+        assert!(response.contains("\"result\""), "{response}");
+
+        // A crash right after the reply must not bring the workspace back.
+        let snapshot = crate::persist::load().expect("session saved before the reply");
+        assert!(snapshot
+            .workspaces
+            .iter()
+            .all(|ws| ws.id.as_deref() != Some(closed_id.as_str())));
+        assert_eq!(snapshot.workspaces.len(), 1);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
     #[test]
     fn durable_mutation_after_pane_exit_checkpoint_wins_on_shutdown() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();

@@ -129,6 +129,26 @@ impl App {
         focus: bool,
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<usize> {
+        self.create_workspace_inner(initial_cwd, focus, extra_env, true)
+    }
+
+    /// The automatic default workspace is kept even when the session cannot be saved:
+    /// refusing it would leave an attached client with nothing, and the server
+    /// loop would spawn and drop a shell on every pass.
+    pub(crate) fn create_default_workspace(
+        &mut self,
+        initial_cwd: PathBuf,
+    ) -> std::io::Result<usize> {
+        self.create_workspace_inner(initial_cwd, true, Vec::new(), false)
+    }
+
+    fn create_workspace_inner(
+        &mut self,
+        initial_cwd: PathBuf,
+        focus: bool,
+        extra_env: Vec<(String, String)>,
+        refuse_unsaved: bool,
+    ) -> std::io::Result<usize> {
         // Only ensure_default_workspace replaces the last workspace right after a
         // pane-exit checkpoint; read before the creation below marks the session dirty.
         let keep_pane_exit_checkpoint = self.state.workspaces.is_empty()
@@ -170,7 +190,7 @@ impl App {
         } else {
             self.save_session_now()
         };
-        if !saved {
+        if !saved && refuse_unsaved {
             self.state.close_workspaces(vec![idx]);
             self.shutdown_detached_terminal_runtimes();
             self.state.workspace_ids_changed = false;

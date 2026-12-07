@@ -778,7 +778,7 @@ impl App {
         let cwd = self.resolve_new_terminal_cwd(None);
         let preserve_checkpoint = self.pane_exit_checkpoint_pending && !self.state.session_dirty;
 
-        match self.create_workspace_with_options(cwd, true) {
+        match self.create_default_workspace(cwd) {
             Ok(_) => {
                 if preserve_checkpoint {
                     // Automatic replacement is part of pane removal, not a new user mutation.
@@ -3414,6 +3414,11 @@ mod tests {
             .is_err());
         assert!(app.state.workspaces.is_empty());
         assert!(app.state.terminals.is_empty());
+
+        // The automatic default workspace stays, and the save is tried again later.
+        assert!(app.ensure_default_workspace());
+        assert_eq!(app.state.workspaces.len(), 1);
+        assert!(app.state.session_dirty);
 
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);

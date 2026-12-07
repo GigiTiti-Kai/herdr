@@ -114,6 +114,11 @@ impl App {
         self.state.workspace_ids_changed = false;
         self.pane_exit_checkpoint_pending = false;
         self.session_save_deadline = None;
+        if !saved {
+            // Try again after the debounce, so a passing write failure does not lose
+            // a removal or a handed-out workspace number until the next change.
+            self.state.session_dirty = true;
+        }
         saved
     }
 

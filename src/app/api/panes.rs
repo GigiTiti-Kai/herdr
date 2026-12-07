@@ -1179,6 +1179,15 @@ impl App {
                 }
             }
             PaneMoveDestination::NewWorkspace { label, tab_label } => {
+                // Undoing a move is hard, so find out before it whether the new
+                // workspace's number can reach disk.
+                if !self.save_session_now() {
+                    return encode_error(
+                        id,
+                        "session_save_failed",
+                        "could not save the session, so the pane was not moved",
+                    );
+                }
                 ResolvedPaneMoveDestination::NewWorkspace { label, tab_label }
             }
         };
@@ -3681,6 +3690,44 @@ mod tests {
             &app.state.workspaces[0].tabs[0].render_dirty,
             &app.render_dirty
         ));
+    }
+
+    #[test]
+    fn api_pane_move_to_new_workspace_is_refused_when_the_session_cannot_be_saved() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = std::env::temp_dir().join(format!(
+            "herdr-move-save-fails-{}-{:?}",
+            std::process::id(),
+            std::time::Instant::now()
+        ));
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        let session = crate::session::data_dir().join("session.json");
+        // A directory where the temporary file goes makes every save fail.
+        std::fs::create_dir_all(session.with_extension("json.tmp")).unwrap();
+
+        let mut app = app_with_linked_worktree();
+        app.policy.persist_session = true;
+        let source = app.state.workspaces[0].tabs[0].root_pane;
+        let source_public = app.public_pane_id(0, source).unwrap();
+        let response = app.handle_pane_move(
+            "req".into(),
+            PaneMoveParams {
+                pane_id: source_public.clone(),
+                destination: PaneMoveDestination::NewWorkspace {
+                    label: None,
+                    tab_label: None,
+                },
+                focus: true,
+            },
+        );
+
+        assert!(response.contains("session_save_failed"), "{response}");
+        assert_eq!(app.state.workspaces.len(), 1);
+        assert_eq!(app.public_pane_id(0, source), Some(source_public));
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
     }
 
     #[test]

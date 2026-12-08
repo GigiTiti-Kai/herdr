@@ -170,9 +170,8 @@ under Testing. Upstream maintainer work keeps the Testing rules.
   report it and do not retry it unchanged.
 - Keep local full validation until the pull request's CI has really run and
   passed. Run the full check locally (`just ci`, one at a time) and say so when
-  the work lands without a pull request into `dev` (`ci.yml` runs on a push to
-  `dev` only after it lands, to save the caches pull requests restore, so
-  `fork/sync.sh` merges get no CI before they land), when the task sets
+  the work lands without a pull request into `dev` (`ci.yml` does not run on
+  pushes to `dev`, so `fork/sync.sh` merges get no CI), when the task sets
   `merge.checks` to `none`, or when the pull request's head commit gets no
   checks, a skipped or cancelled required job, or an infrastructure failure.
   A test failure in CI is fixed like any failed check. A fork whose Actions are

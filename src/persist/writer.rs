@@ -10,6 +10,9 @@ pub(crate) struct SessionWriter {
     path: PathBuf,
     protect_unloaded: bool,
     unloaded_held_back: bool,
+    /// Test-only: how many more `save` calls succeed before they start failing.
+    #[cfg(test)]
+    pub(crate) saves_before_failure: Option<usize>,
 }
 
 impl SessionWriter {
@@ -18,6 +21,8 @@ impl SessionWriter {
             path: super::io::session_path(),
             protect_unloaded,
             unloaded_held_back: false,
+            #[cfg(test)]
+            saves_before_failure: None,
         }
     }
 
@@ -54,6 +59,13 @@ impl SessionWriter {
         snapshot: &SessionSnapshot,
         history: Option<&SessionHistorySnapshot>,
     ) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(left) = self.saves_before_failure.as_mut() {
+            if *left == 0 {
+                return Err(io::Error::other("test save failure"));
+            }
+            *left -= 1;
+        }
         let result = self.preserve_unloaded().and_then(|()| {
             self.preserve_snapshot_history();
             super::io::save_to_path(&self.path, snapshot)
@@ -314,6 +326,7 @@ mod tests {
             path: directory.join("session.json"),
             protect_unloaded,
             unloaded_held_back: false,
+            saves_before_failure: None,
         }
     }
 
@@ -360,6 +373,7 @@ mod tests {
                 path: writer.path.clone(),
                 protect_unloaded: false,
                 unloaded_held_back: false,
+                saves_before_failure: None,
             };
         }
         let _ = writer.clear();
@@ -444,6 +458,7 @@ mod tests {
             path: writer.path.clone(),
             protect_unloaded: false,
             unloaded_held_back: false,
+            saves_before_failure: None,
         };
         changed.workspaces[0].custom_name = Some("after restart".into());
         let _ = writer.save(&changed, None);

@@ -3420,6 +3420,19 @@ mod tests {
         assert_eq!(app.state.workspaces.len(), 1);
         assert!(app.state.session_dirty);
 
+        // A refused focused create leaves focus on the workspace that had it.
+        std::fs::remove_dir(session.with_extension("json.tmp")).unwrap();
+        app.create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        app.state.switch_workspace(0);
+        std::fs::create_dir_all(session.with_extension("json.tmp")).unwrap();
+        assert!(app
+            .create_workspace_with_options(std::env::temp_dir(), true)
+            .is_err());
+        assert_eq!(app.state.workspaces.len(), 2);
+        assert_eq!(app.state.active, Some(0));
+        assert_eq!(app.state.selected, 0);
+
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);
     }

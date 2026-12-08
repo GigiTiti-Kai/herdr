@@ -177,10 +177,8 @@ impl App {
         let workspace_id = self.state.workspaces[idx].id.clone();
         let root_pane = self.state.workspaces[idx].tabs[0].root_pane.raw();
         crate::logging::workspace_created(&workspace_id, root_pane);
-        if focus || self.state.active.is_none() {
-            self.state.switch_workspace(idx);
-            self.state.mode = Mode::Terminal;
-        }
+        let switch_to_new = focus || self.state.active.is_none();
+        let (previous_active, previous_selected) = (self.state.active, self.state.selected);
         // A crash inside the save debounce, or a failed save, would let the restart
         // hand this workspace's number (and its pane ids) to another workspace.
         let saved = if keep_pane_exit_checkpoint {
@@ -192,11 +190,19 @@ impl App {
         };
         if !saved && refuse_unsaved {
             self.state.close_workspaces(vec![idx]);
+            // The refused workspace was last, so the other indices are unchanged;
+            // close_workspaces would otherwise move focus between the existing ones.
+            self.state.active = previous_active;
+            self.state.selected = previous_selected;
             self.shutdown_detached_terminal_runtimes();
             self.state.workspace_ids_changed = false;
             return Err(std::io::Error::other(
                 "could not save the session, so the workspace was not kept",
             ));
+        }
+        if switch_to_new {
+            self.state.switch_workspace(idx);
+            self.state.mode = Mode::Terminal;
         }
         // Save again before the reply, once the caller has set a label or membership.
         self.state.workspace_ids_changed = !keep_pane_exit_checkpoint;

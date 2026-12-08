@@ -97,7 +97,8 @@ impl App {
         }
     }
 
-    /// Returns false when the session could not be written (already logged).
+    /// Returns false when the session could not be written (already logged), but not
+    /// while an unreadable session that could not be backed up holds saves back.
     #[must_use]
     pub(crate) fn save_session_now(&mut self) -> bool {
         if let Some(thread) = self.session_save_thread.take() {
@@ -182,9 +183,11 @@ fn run_session_save_job(
             return false;
         }
     };
-    match job {
+    let result = match job {
         SessionSaveJob::Clear => writer.clear(),
         SessionSaveJob::Save { snapshot, history } => writer.save(&snapshot, history.as_ref()),
-    }
-    .is_ok()
+    };
+    // Protecting an unreadable session is on purpose and lasts until the user fixes
+    // it; counting it as a failure would refuse every new workspace meanwhile.
+    result.is_ok() || writer.unloaded_held_back()
 }

@@ -9,6 +9,7 @@ use super::{SessionHistorySnapshot, SessionSnapshot};
 pub(crate) struct SessionWriter {
     path: PathBuf,
     protect_unloaded: bool,
+    unloaded_held_back: bool,
 }
 
 impl SessionWriter {
@@ -16,14 +17,27 @@ impl SessionWriter {
         Self {
             path: super::io::session_path(),
             protect_unloaded,
+            unloaded_held_back: false,
         }
     }
 
     fn preserve_unloaded(&mut self) -> io::Result<()> {
-        if self.protect_unloaded && preserve_existing(&self.path)? {
+        let preserved = if self.protect_unloaded {
+            preserve_existing(&self.path)
+        } else {
+            Ok(false)
+        };
+        self.unloaded_held_back = preserved.is_err();
+        if preserved? {
             self.protect_unloaded = false;
         }
         Ok(())
+    }
+
+    /// True while a session that was not loaded, and could not be backed up, keeps
+    /// every save from replacing it.
+    pub(crate) fn unloaded_held_back(&self) -> bool {
+        self.unloaded_held_back
     }
 
     fn preserve_snapshot_history(&self) {
@@ -296,6 +310,7 @@ mod tests {
         SessionWriter {
             path: directory.join("session.json"),
             protect_unloaded,
+            unloaded_held_back: false,
         }
     }
 
@@ -341,6 +356,7 @@ mod tests {
             writer = SessionWriter {
                 path: writer.path.clone(),
                 protect_unloaded: false,
+                unloaded_held_back: false,
             };
         }
         let _ = writer.clear();
@@ -424,6 +440,7 @@ mod tests {
         writer = SessionWriter {
             path: writer.path.clone(),
             protect_unloaded: false,
+            unloaded_held_back: false,
         };
         changed.workspaces[0].custom_name = Some("after restart".into());
         let _ = writer.save(&changed, None);

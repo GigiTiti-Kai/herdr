@@ -101,6 +101,13 @@ impl App {
     /// while an unreadable session that could not be backed up holds saves back.
     #[must_use]
     pub(crate) fn save_session_now(&mut self) -> bool {
+        self.save_session_now_reserving(0)
+    }
+
+    /// Like `save_session_now`, but saves the counter as if `extra` more workspace
+    /// numbers were already handed out, so they are on disk before they exist.
+    #[must_use]
+    pub(crate) fn save_session_now_reserving(&mut self, extra: u64) -> bool {
         if let Some(thread) = self.session_save_thread.take() {
             let _ = thread.join();
         }
@@ -110,7 +117,11 @@ impl App {
             return true;
         }
 
-        let saved = run_session_save_job(self.capture_session_save_job(), &self.session_writer);
+        let mut job = self.capture_session_save_job();
+        if let SessionSaveJob::Save { snapshot, .. } = &mut job {
+            snapshot.next_workspace_number = snapshot.next_workspace_number.saturating_add(extra);
+        }
+        let saved = run_session_save_job(job, &self.session_writer);
         // This save already holds any removal; saving it again before the reply is waste.
         self.state.workspace_ids_changed = false;
         self.pane_exit_checkpoint_pending = false;

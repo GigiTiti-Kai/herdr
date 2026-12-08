@@ -3696,9 +3696,12 @@ mod tests {
     fn api_pane_move_to_new_workspace_is_refused_when_the_session_cannot_be_saved() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();
         let config_home = std::env::temp_dir().join(format!(
-            "herdr-move-save-fails-{}-{:?}",
+            "herdr-move-save-fails-{}-{}",
             std::process::id(),
-            std::time::Instant::now()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         ));
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
         std::env::remove_var(crate::session::SESSION_ENV_VAR);

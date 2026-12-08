@@ -75,7 +75,10 @@ impl SessionWriter {
 
     /// Keeps a pane-exit checkpoint's layout and history, but not a number handed out after it.
     pub(crate) fn save_workspace_counter(&mut self, next: u64) -> io::Result<()> {
-        let result = super::io::save_workspace_counter_to_path(&self.path, next);
+        // An unloaded session must be backed up before any write, the counter included.
+        let result = self
+            .preserve_unloaded()
+            .and_then(|()| super::io::save_workspace_counter_to_path(&self.path, next));
         if let Err(err) = &result {
             crate::logging::session_save_failed(&self.path, &err.to_string());
         }

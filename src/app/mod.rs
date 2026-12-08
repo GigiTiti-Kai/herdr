@@ -3316,6 +3316,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(config_home);
     }
 
+    #[tokio::test]
+    async fn pane_exit_replacement_leaves_a_protected_unloaded_session_untouched() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("signaled-pane-unloaded-session");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        let session = crate::session::data_dir().join("session.json");
+        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        let original = br#"{"version":999,"extra":123456789012345678901234567890}"#;
+        std::fs::write(&session, original).unwrap();
+        std::fs::write(
+            session.with_file_name("session-backups"),
+            b"blocks recovery",
+        )
+        .unwrap();
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.session_writer = Arc::new(std::sync::Mutex::new(crate::persist::SessionWriter::new(
+            true,
+        )));
+        let workspace = Workspace::test_new("last");
+        let pane_id = workspace.tabs[0].root_pane;
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Interrupted,
+        });
+        assert!(app.state.workspaces.is_empty());
+        assert!(app.ensure_default_workspace());
+        app.save_session_on_shutdown();
+        assert_eq!(std::fs::read(&session).unwrap(), original);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
     #[test]
     fn normal_autosave_replaces_a_signaled_exit_checkpoint() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();

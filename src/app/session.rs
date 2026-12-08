@@ -133,9 +133,12 @@ impl App {
             let _ = thread.join();
         }
         match self.session_writer.lock() {
-            Ok(mut writer) => writer
-                .save_workspace_counter(crate::workspace::next_workspace_number())
-                .is_ok(),
+            Ok(mut writer) => {
+                let result =
+                    writer.save_workspace_counter(crate::workspace::next_workspace_number());
+                // Same as run_session_save_job: a protected unreadable session does not refuse creates.
+                result.is_ok() || writer.unloaded_held_back()
+            }
             Err(err) => {
                 tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
                 false

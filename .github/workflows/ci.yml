@@ -4,7 +4,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    branches: [master, windows]
+    # dev is the fork's PR base: its push runs save the caches its PRs restore.
+    branches: [master, dev, windows]
 
 permissions:
   contents: read

@@ -171,7 +171,7 @@ impl App {
                     .then(|| (ws.id.clone(), ws.next_public_pane_number))
             })
             .collect();
-        if !counters.is_empty() && !self.save_pane_counters_now(&counters) {
+        if !counters.is_empty() && !self.save_pane_counters_or_whole_session_now(&counters) {
             // The full save after the debounce writes the counters too.
             self.state.session_dirty = true;
         }
@@ -188,9 +188,13 @@ impl App {
             ws.id.clone(),
             ws.next_public_pane_number.saturating_add(count),
         )];
-        // A missing or unreadable session.json is written whole first.
-        self.save_pane_counters_now(&counters)
-            || (self.save_session_now() && self.save_pane_counters_now(&counters))
+        self.save_pane_counters_or_whole_session_now(&counters)
+    }
+
+    /// A missing, unreadable or older-format session.json is written whole first.
+    fn save_pane_counters_or_whole_session_now(&mut self, counters: &[(String, usize)]) -> bool {
+        self.save_pane_counters_now(counters)
+            || (self.save_session_now() && self.save_pane_counters_now(counters))
     }
 
     fn save_pane_counters_now(&mut self, counters: &[(String, usize)]) -> bool {

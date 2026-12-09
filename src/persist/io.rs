@@ -76,6 +76,7 @@ pub(super) fn save_pane_counters_to_path(
 ) -> std::io::Result<()> {
     const KEY: &str = "reserved_public_pane_number";
     let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let version = value.get("version").and_then(serde_json::Value::as_u64);
     let Some(workspaces) = value
         .get_mut("workspaces")
         .and_then(serde_json::Value::as_array_mut)
@@ -85,6 +86,20 @@ pub(super) fn save_pane_counters_to_path(
             "session file has no workspace list",
         ));
     };
+    // An older file (no workspace ids, or a format the parser migrates) cannot carry
+    // the key; the caller saves the whole session first.
+    let current = version == Some(u64::from(SNAPSHOT_VERSION))
+        && workspaces.iter().all(|workspace| {
+            workspace
+                .get("id")
+                .is_some_and(serde_json::Value::is_string)
+        });
+    if !current {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "session file is in an older format",
+        ));
+    }
     let mut raised = false;
     for workspace in workspaces
         .iter_mut()

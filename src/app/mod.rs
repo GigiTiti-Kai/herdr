@@ -3673,6 +3673,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_split_in_a_session_saved_without_workspace_ids_still_reserves_its_number() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("split-in-legacy-session");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.state.workspaces = vec![Workspace::test_new("split-in-legacy-session")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        assert!(app.save_session_now());
+        // An older file has no workspace ids to find the workspace by.
+        let session = crate::session::data_dir().join("session.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
+        for workspace in value["workspaces"].as_array_mut().unwrap() {
+            workspace.as_object_mut().unwrap().remove("id");
+        }
+        std::fs::write(&session, value.to_string()).unwrap();
+        let workspace_id = app.state.workspaces[0].id.clone();
+        let root = app.state.workspaces[0].tabs[0].root_pane;
+        let root_id = app.pane_info(0, root).unwrap().pane_id;
+
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "split".into(),
+            method: crate::api::schema::Method::PaneSplit(crate::api::schema::PaneSplitParams {
+                workspace_id: None,
+                target_pane_id: Some(root_id),
+                direction: crate::api::schema::SplitDirection::Right,
+                ratio: None,
+                cwd: None,
+                focus: false,
+                right_click: Default::default(),
+                env: Default::default(),
+            }),
+        });
+        assert!(response.contains(":p2"), "{response}");
+
+        // No debounce wait: a crash right after the reply must not hand p2 out again.
+        let snapshot = crate::persist::load().expect("session saved");
+        let saved = snapshot
+            .workspaces
+            .iter()
+            .find(|ws| ws.id.as_deref() == Some(workspace_id.as_str()))
+            .expect("the whole session was saved, ids included");
+        let on_disk = saved
+            .reserved_public_pane_number
+            .unwrap_or(0)
+            .max(saved.next_public_pane_number);
+        assert!(on_disk > 2, "{on_disk}");
+
+        let runtimes: Vec<_> = app.terminal_runtimes.drain().collect();
+        for (_terminal_id, runtime) in runtimes {
+            runtime.shutdown();
+        }
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[tokio::test]
     async fn a_split_whose_pane_number_cannot_be_saved_is_refused() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();
         let config_home = unique_temp_path("split-number-save-fails");

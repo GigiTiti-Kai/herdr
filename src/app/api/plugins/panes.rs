@@ -97,7 +97,7 @@ impl App {
         if self
             .state
             .active
-            .is_some_and(|ws_idx| !self.reserve_pane_numbers(ws_idx, 1))
+            .is_some_and(|ws_idx| !self.reserve_public_numbers(ws_idx, 1, 0))
         {
             return encode_error(
                 id,
@@ -176,7 +176,7 @@ impl App {
             }
         };
         let (rows, cols) = self.state.new_pane_size(new_pane_placement);
-        if !self.reserve_pane_numbers(ws_idx, 1) {
+        if !self.reserve_public_numbers(ws_idx, 1, 0) {
             return encode_error(
                 id,
                 "session_save_failed",
@@ -262,7 +262,7 @@ impl App {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
             };
-        if !self.reserve_pane_numbers(ws_idx, 1) {
+        if !self.reserve_public_numbers(ws_idx, 1, 1) {
             return encode_error(
                 id,
                 "session_save_failed",

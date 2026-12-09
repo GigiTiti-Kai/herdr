@@ -97,11 +97,14 @@ impl SessionWriter {
         result
     }
 
-    /// Raises only the pane counters, so a split does not write the layout and history.
-    pub(crate) fn save_pane_counters(&mut self, counters: &[(String, usize)]) -> io::Result<()> {
+    /// Raises only the pane and tab counters, so a split does not write the layout and history.
+    pub(crate) fn save_number_counters(
+        &mut self,
+        counters: &[(String, usize, usize)],
+    ) -> io::Result<()> {
         let result = self
             .preserve_unloaded()
-            .and_then(|()| super::io::save_pane_counters_to_path(&self.path, counters));
+            .and_then(|()| super::io::save_number_counters_to_path(&self.path, counters));
         if let Err(err) = &result {
             crate::logging::session_save_failed(&self.path, &err.to_string());
         }

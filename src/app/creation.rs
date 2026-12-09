@@ -196,6 +196,11 @@ impl App {
             self.state.selected = previous_selected;
             self.shutdown_detached_terminal_runtimes();
             self.state.workspace_ids_changed = false;
+            if !keep_pane_exit_checkpoint {
+                // A failure after the rename (a directory sync) already put the refused
+                // workspace on disk; save again so a restart does not bring it back.
+                let _ = self.save_session_now();
+            }
             return Err(std::io::Error::other(
                 "could not save the session, so the workspace was not kept",
             ));

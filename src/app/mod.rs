@@ -3477,6 +3477,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(config_home);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_workspace_does_not_stay_on_disk_when_only_the_directory_sync_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("new-workspace-dir-sync-fails");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.create_workspace_with_options(std::env::temp_dir(), false)
+            .unwrap();
+        let session = crate::session::data_dir().join("session.json");
+        let directory = session.parent().unwrap().to_path_buf();
+        // Write and search only: the rename works, opening the directory to sync it fails.
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let sync_fails = std::fs::File::open(&directory).is_err();
+
+        let refused = app.create_workspace_with_options(std::env::temp_dir(), false);
+        let saved: crate::persist::SessionSnapshot =
+            serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if sync_fails {
+            assert!(refused.is_err());
+            assert_eq!(app.state.workspaces.len(), 1);
+            assert_eq!(saved.workspaces.len(), 1);
+        }
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
     #[tokio::test]
     async fn workspace_create_api_saves_its_label_before_it_answers() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();

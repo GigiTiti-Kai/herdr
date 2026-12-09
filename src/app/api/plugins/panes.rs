@@ -93,6 +93,18 @@ impl App {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
             };
+        // The overlay opens in the active workspace.
+        if self
+            .state
+            .active
+            .is_some_and(|ws_idx| !self.reserve_pane_numbers(ws_idx, 1))
+        {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the pane was not created",
+            );
+        }
         let (ws_idx, new_pane) = match self.spawn_overlay_argv_command(
             &pane.command,
             Some(cwd),
@@ -250,6 +262,13 @@ impl App {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
             };
+        if !self.reserve_pane_numbers(ws_idx, 1) {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the pane was not created",
+            );
+        }
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "workspace_not_found", "workspace not found");

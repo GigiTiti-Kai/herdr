@@ -46,6 +46,26 @@ pub(super) fn save_to_path(path: &Path, snapshot: &SessionSnapshot) -> std::io::
     save_json_to_path(path, snapshot)
 }
 
+/// Raise the saved workspace counter and leave the rest of the file as it is.
+pub(super) fn save_workspace_counter_to_path(path: &Path, next: u64) -> std::io::Result<()> {
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let Some(object) = value.as_object_mut() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "session file is not a JSON object",
+        ));
+    };
+    if object
+        .get("next_workspace_number")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|saved| saved >= next)
+    {
+        return Ok(());
+    }
+    object.insert("next_workspace_number".into(), next.into());
+    save_json_to_path(path, &value)
+}
+
 fn save_json_to_path<T: serde::Serialize>(path: &Path, snapshot: &T) -> std::io::Result<()> {
     let target = resolve_write_target(path)?;
     if let Some(parent) = target.parent() {
@@ -198,6 +218,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            next_workspace_number: 0,
         }
     }
 

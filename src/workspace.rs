@@ -192,6 +192,10 @@ pub(crate) fn public_tab_id_for_number(workspace_id: &str, tab_number: usize) ->
     format!("{workspace_id}:t{}", encode_public_number(tab_number))
 }
 
+pub(crate) fn next_workspace_number() -> u64 {
+    NEXT_WORKSPACE_ID.load(Ordering::Relaxed)
+}
+
 pub(crate) fn reserve_workspace_ids(workspaces: &[Workspace]) {
     let Some(next) = workspaces
         .iter()
@@ -201,7 +205,11 @@ pub(crate) fn reserve_workspace_ids(workspaces: &[Workspace]) {
     else {
         return;
     };
+    reserve_workspace_number(next);
+}
 
+/// Never hand out a workspace number below `next` again.
+pub(crate) fn reserve_workspace_number(next: u64) {
     let mut current = NEXT_WORKSPACE_ID.load(Ordering::Relaxed);
     while current < next {
         match NEXT_WORKSPACE_ID.compare_exchange_weak(

@@ -2700,6 +2700,68 @@ mod tests {
         assert!(app.pending_worktree_remove_runtime_restores.is_empty());
     }
 
+    #[test]
+    fn deferred_api_worktree_remove_saves_before_it_answers() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("worktree-remove-saved");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        let checkout = PathBuf::from("/repo/herdr-issue");
+        let membership = crate::workspace::WorktreeSpaceMembership {
+            key: "repo-key".into(),
+            label: "herdr".into(),
+            repo_root: "/repo/herdr".into(),
+            checkout_path: checkout.clone(),
+            is_linked_worktree: true,
+        };
+        let mut child = Workspace::test_new("child");
+        child.worktree_space = Some(membership.clone());
+        let child_id = child.id.clone();
+        let child_pane_id = child.tabs[0].root_pane;
+        app.state.workspaces = vec![Workspace::test_new("kept"), child];
+        app.state.ensure_test_terminals();
+        let workspace_snapshot = app.workspace_info(1);
+        let worktree_snapshot = app.worktree_info_for_membership(&membership, None);
+        app.pending_api_worktree_removes.insert(child_id.clone(), 7);
+        app.pending_api_worktree_remove_paths
+            .insert(crate::worktree::canonical_or_original(&checkout), 7);
+        let (respond_to, response_rx) = response_channel();
+
+        let _ = app.handle_api_worktree_remove_finished(WorktreeRemoveResult {
+            workspace_id: child_id.clone(),
+            path: checkout.clone(),
+            workspace: Some(Box::new(workspace_snapshot)),
+            worktree: Some(Box::new(worktree_snapshot)),
+            forced: false,
+            api_request: Some(ApiWorktreeRemoveRequest {
+                id: "req".into(),
+                operation_id: 7,
+                checkout_key: crate::worktree::canonical_or_original(&checkout),
+                shutdown_panes: vec![child_pane_id],
+                respond_to,
+            }),
+            result: Ok(()),
+        });
+        let response = response_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert!(response.contains("\"result\""), "{response}");
+
+        // A crash right after the reply must not bring the removed workspace back.
+        let snapshot = crate::persist::load().expect("session saved before the reply");
+        assert_eq!(snapshot.workspaces.len(), 1);
+        assert!(snapshot
+            .workspaces
+            .iter()
+            .all(|ws| ws.id.as_deref() != Some(child_id.as_str())));
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
     #[tokio::test]
     async fn deferred_api_worktree_remove_emits_removed_after_workspace_changes() {
         let event_hub = crate::api::EventHub::default();

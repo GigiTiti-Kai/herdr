@@ -1179,6 +1179,15 @@ impl App {
                 }
             }
             PaneMoveDestination::NewWorkspace { label, tab_label } => {
+                // Undoing a move is hard, so put the new workspace's number on disk
+                // before the move; a failed save after it then cannot lose the number.
+                if !self.save_session_now_reserving(1) {
+                    return encode_error(
+                        id,
+                        "session_save_failed",
+                        "could not save the session, so the pane was not moved",
+                    );
+                }
                 ResolvedPaneMoveDestination::NewWorkspace { label, tab_label }
             }
         };
@@ -1217,6 +1226,7 @@ impl App {
         let mut closed_workspace_id = None;
         if source_workspace_empty && cross_workspace {
             self.state.workspaces.remove(source_ws_idx);
+            self.state.workspace_ids_changed = true;
             closed_workspace_id = Some(previous_workspace_id.clone());
             if self.state.workspaces.is_empty() {
                 self.state.active = None;
@@ -1335,7 +1345,13 @@ impl App {
 
         self.state.remove_alias_shadowed_by_new_pane(moved_pane_id);
         self.state.mark_session_dirty();
-        self.schedule_session_save();
+        if created_workspace.is_some() {
+            // Its number is already on disk; a failure here only schedules a retry,
+            // and the move has happened, so it must still be reported with its events.
+            let _ = self.save_session_now();
+        } else {
+            self.schedule_session_save();
+        }
         let Some(pane) = self.pane_info(target_ws_idx, moved_pane_id) else {
             return encode_error(id, "pane_move_failed", "moved pane is unavailable");
         };
@@ -3669,6 +3685,108 @@ mod tests {
             &app.state.workspaces[0].tabs[0].render_dirty,
             &app.render_dirty
         ));
+    }
+
+    #[test]
+    fn api_pane_move_to_new_workspace_is_refused_when_the_session_cannot_be_saved() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = std::env::temp_dir().join(format!(
+            "herdr-move-save-fails-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        let session = crate::session::data_dir().join("session.json");
+        // A directory where the temporary file goes makes every save fail.
+        std::fs::create_dir_all(session.with_extension("json.tmp")).unwrap();
+
+        let mut app = app_with_linked_worktree();
+        app.policy.persist_session = true;
+        let source = app.state.workspaces[0].tabs[0].root_pane;
+        let source_public = app.public_pane_id(0, source).unwrap();
+        let response = app.handle_pane_move(
+            "req".into(),
+            PaneMoveParams {
+                pane_id: source_public.clone(),
+                destination: PaneMoveDestination::NewWorkspace {
+                    label: None,
+                    tab_label: None,
+                },
+                focus: true,
+            },
+        );
+
+        assert!(response.contains("session_save_failed"), "{response}");
+        assert_eq!(app.state.workspaces.len(), 1);
+        assert_eq!(app.public_pane_id(0, source), Some(source_public));
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[test]
+    fn api_pane_move_to_new_workspace_is_reported_when_only_the_later_save_fails() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = std::env::temp_dir().join(format!(
+            "herdr-move-later-save-fails-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        let session = crate::session::data_dir().join("session.json");
+
+        let mut app = app_with_linked_worktree();
+        app.policy.persist_session = true;
+        let mut writer = crate::persist::SessionWriter::new(false);
+        // The save before the move succeeds, the one after it fails.
+        writer.saves_before_failure = Some(1);
+        app.session_writer = std::sync::Arc::new(std::sync::Mutex::new(writer));
+        let next = crate::workspace::next_workspace_number();
+        let source = app.state.workspaces[0].tabs[0].root_pane;
+        let response = app.handle_pane_move(
+            "req".into(),
+            PaneMoveParams {
+                pane_id: app.public_pane_id(0, source).unwrap(),
+                destination: PaneMoveDestination::NewWorkspace {
+                    label: None,
+                    tab_label: None,
+                },
+                focus: true,
+            },
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).expect(&response);
+        let ResponseResult::PaneMove { move_result } = success.result else {
+            panic!("expected pane move response");
+        };
+        let created = move_result.created_workspace.expect("created workspace");
+        assert_eq!(
+            crate::workspace::public_workspace_number(&created.workspace_id),
+            Some(next as usize)
+        );
+        let events: Vec<_> = app
+            .event_hub
+            .events_after(0)
+            .iter()
+            .map(|(_, envelope)| envelope.event)
+            .collect();
+        assert!(events.contains(&EventKind::PaneMoved), "{events:?}");
+        // The number the move handed out was on disk before the move.
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
+        assert_eq!(json["next_workspace_number"].as_u64(), Some(next + 1));
+        assert!(app.state.session_dirty, "the failed save is retried");
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
     }
 
     #[test]

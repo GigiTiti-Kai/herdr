@@ -66,15 +66,15 @@ pub(super) fn save_workspace_counter_to_path(path: &Path, next: u64) -> std::io:
     save_json_to_path(path, &value)
 }
 
-/// Raise the reserved pane counters of the given workspaces (by id) and leave the
-/// rest of the file as it is: the layout fingerprint leaves that key out, so the saved
-/// pane history still matches. A workspace that is not in the file is skipped: its
-/// own number is never handed out again, so neither are its pane ids.
-pub(super) fn save_pane_counters_to_path(
+/// Raise the reserved pane and tab counters of the given workspaces (by id) and leave
+/// the rest of the file as it is: the layout fingerprint leaves those keys out, so the
+/// saved pane history still matches. A workspace that is not in the file is skipped:
+/// its own number is never handed out again, so neither are its pane and tab ids.
+/// Each counter is `(workspace id, next pane number, next tab number)`.
+pub(super) fn save_number_counters_to_path(
     path: &Path,
-    counters: &[(String, usize)],
+    counters: &[(String, usize, usize)],
 ) -> std::io::Result<()> {
-    const KEY: &str = "reserved_public_pane_number";
     let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let version = value.get("version").and_then(serde_json::Value::as_u64);
     let Some(workspaces) = value
@@ -87,7 +87,7 @@ pub(super) fn save_pane_counters_to_path(
         ));
     };
     // An older file (no workspace ids, or a format the parser migrates) cannot carry
-    // the key; the caller saves the whole session first.
+    // the keys; the caller saves the whole session first.
     let current = version == Some(u64::from(SNAPSHOT_VERSION))
         && workspaces.iter().all(|workspace| {
             workspace
@@ -105,19 +105,32 @@ pub(super) fn save_pane_counters_to_path(
         .iter_mut()
         .filter_map(serde_json::Value::as_object_mut)
     {
-        let Some((_, next)) = counters.iter().find(|(id, _)| {
+        let Some((_, next_pane, next_tab)) = counters.iter().find(|(id, _, _)| {
             workspace.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())
         }) else {
             continue;
         };
-        let saved = ["next_public_pane_number", KEY]
-            .iter()
-            .filter_map(|key| workspace.get(*key).and_then(serde_json::Value::as_u64))
-            .max()
-            .unwrap_or(0);
-        if saved < *next as u64 {
-            workspace.insert(KEY.into(), (*next).into());
-            raised = true;
+        for (next_key, reserved_key, next) in [
+            (
+                "next_public_pane_number",
+                "reserved_public_pane_number",
+                next_pane,
+            ),
+            (
+                "next_public_tab_number",
+                "reserved_public_tab_number",
+                next_tab,
+            ),
+        ] {
+            let saved = [next_key, reserved_key]
+                .iter()
+                .filter_map(|key| workspace.get(*key).and_then(serde_json::Value::as_u64))
+                .max()
+                .unwrap_or(0);
+            if saved < *next as u64 {
+                workspace.insert(reserved_key.into(), (*next).into());
+                raised = true;
+            }
         }
     }
     if raised {

@@ -74,7 +74,7 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
-        if !self.reserve_pane_numbers(ws_idx, 1) {
+        if !self.reserve_public_numbers(ws_idx, 1, 1) {
             return encode_error(
                 id,
                 "session_save_failed",

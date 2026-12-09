@@ -388,6 +388,12 @@ impl App {
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
         let host_terminal_appearance = self.state.host_terminal_appearance;
+        // Same as `tab.create`: a tab number that is not on disk could be handed out again.
+        if !self.reserve_public_numbers(ws_idx, 1, 1) {
+            return Err(std::io::Error::other(
+                "could not save the session, so the tab was not created",
+            ));
+        }
         let ws = self
             .state
             .workspaces

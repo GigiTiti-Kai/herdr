@@ -68,6 +68,9 @@ pub struct WorkspaceSnapshot {
     /// left out of the layout fingerprint so the saved pane history still matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_public_pane_number: Option<usize>,
+    /// Same as `reserved_public_pane_number`, for tab numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_public_tab_number: Option<usize>,
     #[serde(default)]
     pub public_tab_numbers: Vec<usize>,
     #[serde(default)]
@@ -218,6 +221,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             reserved_public_pane_number: None,
+            reserved_public_tab_number: None,
             public_tab_numbers: Vec::new(),
             next_public_tab_number: 0,
             tabs: vec![tab],
@@ -365,6 +369,7 @@ fn capture_workspace(
             .collect(),
         next_public_pane_number: ws.next_public_pane_number,
         reserved_public_pane_number: None,
+        reserved_public_tab_number: None,
         public_tab_numbers: ws.tabs.iter().map(|tab| tab.number).collect(),
         next_public_tab_number: ws.next_public_tab_number,
         tabs,
@@ -498,9 +503,9 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     // The id counters are not layout; keep pre-upgrade pane history matching.
     value.as_object_mut()?.remove("next_workspace_number");
     for workspace in value["workspaces"].as_array_mut()? {
-        workspace
-            .as_object_mut()?
-            .remove("reserved_public_pane_number");
+        let workspace = workspace.as_object_mut()?;
+        workspace.remove("reserved_public_pane_number");
+        workspace.remove("reserved_public_tab_number");
     }
     let bytes = serde_json::to_vec(&value).ok()?;
     Some(format!("{:x}", Sha256::digest(bytes)))
@@ -827,6 +832,7 @@ mod tests {
                 public_pane_numbers: HashMap::from([(0, 1), (1, 2)]),
                 next_public_pane_number: 3,
                 reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: vec![1],
                 next_public_tab_number: 2,
                 tabs: vec![TabSnapshot {
@@ -1532,6 +1538,7 @@ mod tests {
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
                 reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: Vec::new(),
                 next_public_tab_number: 0,
                 tabs: vec![TabSnapshot {

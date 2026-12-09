@@ -1001,7 +1001,7 @@ impl App {
             self.state.session_dirty = false;
             let _ = self.save_session_now();
         }
-        self.save_handed_out_pane_numbers_now();
+        self.save_handed_out_numbers_now();
         response
     }
 

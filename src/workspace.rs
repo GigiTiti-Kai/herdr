@@ -263,6 +263,8 @@ pub struct Workspace {
     /// Public pane numbers within this workspace. Closed pane numbers are not reused.
     pub public_pane_numbers: HashMap<PaneId, usize>,
     pub(crate) next_public_pane_number: usize,
+    /// Set when a pane number was handed out, so the counter is saved before the reply.
+    pub(crate) pane_number_unsaved: bool,
     pub(crate) next_public_tab_number: usize,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
@@ -330,6 +332,7 @@ impl Workspace {
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
             next_public_pane_number: 2,
+            pane_number_unsaved: false,
             next_public_tab_number: 2,
             tabs: vec![tab],
             active_tab: 0,
@@ -484,6 +487,7 @@ impl Workspace {
                 metadata_token_sequences: HashMap::new(),
                 public_pane_numbers,
                 next_public_pane_number: 2,
+                pane_number_unsaved: false,
                 next_public_tab_number: 2,
                 tabs: vec![tab],
                 active_tab: 0,
@@ -1269,6 +1273,7 @@ impl Workspace {
     fn register_new_pane_with_number(&mut self, pane_id: PaneId, number: usize) {
         self.public_pane_numbers.insert(pane_id, number);
         self.next_public_pane_number = self.next_public_pane_number.max(number + 1);
+        self.pane_number_unsaved = true;
     }
 
     fn unregister_pane(&mut self, pane_id: PaneId) {
@@ -1333,6 +1338,7 @@ impl Workspace {
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
             next_public_pane_number: 2,
+            pane_number_unsaved: false,
             next_public_tab_number: 2,
             tabs: vec![tab],
             active_tab: 0,

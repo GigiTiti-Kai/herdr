@@ -113,7 +113,7 @@ fn seed_startup_workspace_if_empty(app: &mut app::App) {
         return;
     }
 
-    match app.create_workspace_with_options(cwd.clone(), true) {
+    match app.create_default_workspace(cwd.clone()) {
         Ok(_) => {
             info!(cwd = %cwd.display(), "created startup workspace");
         }

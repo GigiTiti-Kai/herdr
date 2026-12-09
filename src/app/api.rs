@@ -994,6 +994,17 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
+        let response = self.dispatch_api_request(request);
+        if std::mem::take(&mut self.state.workspace_ids_changed) {
+            // Save before the reply: a crash right after it must not bring a closed
+            // workspace back, nor lose a new one's label or membership.
+            self.state.session_dirty = false;
+            let _ = self.save_session_now();
+        }
+        response
+    }
+
+    fn dispatch_api_request(&mut self, request: crate::api::schema::Request) -> String {
         self.sync_pending_terminal_titles();
         use crate::api::schema::{
             ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,

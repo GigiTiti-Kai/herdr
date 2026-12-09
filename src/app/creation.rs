@@ -129,6 +129,31 @@ impl App {
         focus: bool,
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<usize> {
+        self.create_workspace_inner(initial_cwd, focus, extra_env, true)
+    }
+
+    /// The automatic default workspace is kept even when the session cannot be saved:
+    /// refusing it would leave an attached client with nothing, and the server
+    /// loop would spawn and drop a shell on every pass.
+    pub(crate) fn create_default_workspace(
+        &mut self,
+        initial_cwd: PathBuf,
+    ) -> std::io::Result<usize> {
+        self.create_workspace_inner(initial_cwd, true, Vec::new(), false)
+    }
+
+    fn create_workspace_inner(
+        &mut self,
+        initial_cwd: PathBuf,
+        focus: bool,
+        extra_env: Vec<(String, String)>,
+        refuse_unsaved: bool,
+    ) -> std::io::Result<usize> {
+        // Only ensure_default_workspace replaces the last workspace right after a
+        // pane-exit checkpoint; read before the creation below marks the session dirty.
+        let keep_pane_exit_checkpoint = self.state.workspaces.is_empty()
+            && self.pane_exit_checkpoint_pending
+            && !self.state.session_dirty;
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let (ws, terminal, runtime) = Workspace::new_with_extra_env(
             initial_cwd,
@@ -152,11 +177,40 @@ impl App {
         let workspace_id = self.state.workspaces[idx].id.clone();
         let root_pane = self.state.workspaces[idx].tabs[0].root_pane.raw();
         crate::logging::workspace_created(&workspace_id, root_pane);
-        if focus || self.state.active.is_none() {
+        let switch_to_new = focus || self.state.active.is_none();
+        let (previous_active, previous_selected) = (self.state.active, self.state.selected);
+        // A crash inside the save debounce, or a failed save, would let the restart
+        // hand this workspace's number (and its pane ids) to another workspace.
+        let saved = if keep_pane_exit_checkpoint {
+            let saved = self.save_workspace_counter_now();
+            self.schedule_session_save();
+            saved
+        } else {
+            self.save_session_now()
+        };
+        if !saved && refuse_unsaved {
+            self.state.close_workspaces(vec![idx]);
+            // The refused workspace was last, so the other indices are unchanged;
+            // close_workspaces would otherwise move focus between the existing ones.
+            self.state.active = previous_active;
+            self.state.selected = previous_selected;
+            self.shutdown_detached_terminal_runtimes();
+            self.state.workspace_ids_changed = false;
+            if !keep_pane_exit_checkpoint {
+                // A failure after the rename (a directory sync) already put the refused
+                // workspace on disk; save again so a restart does not bring it back.
+                let _ = self.save_session_now();
+            }
+            return Err(std::io::Error::other(
+                "could not save the session, so the workspace was not kept",
+            ));
+        }
+        if switch_to_new {
             self.state.switch_workspace(idx);
             self.state.mode = Mode::Terminal;
         }
-        self.schedule_session_save();
+        // Save again before the reply, once the caller has set a label or membership.
+        self.state.workspace_ids_changed = !keep_pane_exit_checkpoint;
         Ok(idx)
     }
 

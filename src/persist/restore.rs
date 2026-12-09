@@ -309,6 +309,7 @@ fn restore_with_imports_and_failures(
         }
     }
     crate::workspace::reserve_workspace_ids(&workspaces);
+    crate::workspace::reserve_workspace_number(snapshot.next_workspace_number);
     ((workspaces, terminals, terminal_runtimes), failed_imports)
 }
 
@@ -1598,6 +1599,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            next_workspace_number: 0,
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -1695,6 +1697,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            next_workspace_number: 0,
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -1806,6 +1809,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            next_workspace_number: 0,
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -1919,6 +1923,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            next_workspace_number: 0,
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2260,6 +2265,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: Default::default(),
+            next_workspace_number: 0,
         };
         history.layout_fingerprint = super::super::snapshot::layout_fingerprint(&snapshot);
         (snapshot, history)
@@ -2320,6 +2326,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            next_workspace_number: 0,
         }
     }
 
@@ -2363,6 +2370,53 @@ mod tests {
         // hook that counts from one is not muted by the saved sequence.
         assert!(terminal.metadata_report_sequence_is_fresh("user:labels", Some(1)));
         assert!(terminal.metadata_report_sequence_is_fresh("user:labels", Some(7)));
+    }
+
+    #[tokio::test]
+    async fn restart_does_not_reuse_a_closed_workspace_number() {
+        // The last workspace (the highest number) was closed before the save:
+        // only the saved counter remembers that its number was handed out.
+        let mut snapshot = metadata_snapshot_pane(std::env::current_dir().unwrap(), None);
+        snapshot.workspaces[0].id = Some("w1".into());
+        let closed = crate::workspace::next_workspace_number() + 40;
+        snapshot.next_workspace_number = closed;
+        let fingerprint = super::super::snapshot::layout_fingerprint(&snapshot);
+        let saved = serde_json::to_string(&snapshot).unwrap();
+        let snapshot = super::super::snapshot::parse_snapshot(&saved).unwrap();
+        assert_eq!(snapshot.next_workspace_number, closed);
+        // An older session.json without the counter keeps matching its pane history.
+        let mut without_counter: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        without_counter
+            .as_object_mut()
+            .unwrap()
+            .remove("next_workspace_number");
+        let without_counter =
+            super::super::snapshot::parse_snapshot(&without_counter.to_string()).unwrap();
+        assert_eq!(
+            super::super::snapshot::layout_fingerprint(&without_counter),
+            fingerprint
+        );
+        let (events, _event_rx) = mpsc::channel(4);
+
+        let (workspaces, terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+
+        let next = crate::workspace::generate_workspace_id();
+        assert!(crate::workspace::public_workspace_number(&next).unwrap() as u64 >= closed);
+        let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
+        let captured = crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0);
+        assert!(captured.next_workspace_number > closed);
     }
 
     #[tokio::test]

@@ -19,9 +19,16 @@ impl App {
     }
 
     pub(crate) fn sync_session_save_schedule(&mut self) {
+        let workspace_ids_changed = std::mem::take(&mut self.state.workspace_ids_changed);
         if self.state.session_dirty {
             self.state.session_dirty = false;
-            self.schedule_session_save();
+            if workspace_ids_changed {
+                // A crash inside the save debounce would bring a closed workspace
+                // (and its ids) back on the restart.
+                let _ = self.save_session_now();
+            } else {
+                self.schedule_session_save();
+            }
         }
     }
 
@@ -38,7 +45,9 @@ impl App {
     }
 
     fn capture_session_save_job(&self) -> SessionSaveJob {
-        if self.state.workspaces.is_empty() {
+        // An empty session still saves once a number was handed out, so a restart
+        // does not give a closed workspace's id (and its pane ids) to a new one.
+        if self.state.workspaces.is_empty() && crate::workspace::next_workspace_number() <= 1 {
             SessionSaveJob::Clear
         } else {
             let snapshot = crate::persist::capture(
@@ -77,29 +86,75 @@ impl App {
         let writer = self.session_writer.clone();
         match std::thread::Builder::new()
             .name("herdr-session-save".into())
-            .spawn(move || run_session_save_job(job, &writer))
-        {
+            .spawn(move || {
+                let _ = run_session_save_job(job, &writer);
+            }) {
             Ok(thread) => self.session_save_thread = Some(thread),
             Err(err) => {
                 tracing::warn!(err = %err, "failed to spawn session save thread; saving inline");
-                run_session_save_job(self.capture_session_save_job(), &self.session_writer);
+                let _ = run_session_save_job(self.capture_session_save_job(), &self.session_writer);
             }
         }
     }
 
-    pub(crate) fn save_session_now(&mut self) {
+    /// Returns false when the session could not be written (already logged), but not
+    /// while an unreadable session that could not be backed up holds saves back.
+    #[must_use]
+    pub(crate) fn save_session_now(&mut self) -> bool {
+        self.save_session_now_reserving(0)
+    }
+
+    /// Like `save_session_now`, but saves the counter as if `extra` more workspace
+    /// numbers were already handed out, so they are on disk before they exist.
+    #[must_use]
+    pub(crate) fn save_session_now_reserving(&mut self, extra: u64) -> bool {
         if let Some(thread) = self.session_save_thread.take() {
             let _ = thread.join();
         }
 
         if !self.policy.persist_session {
             self.session_save_deadline = None;
-            return;
+            return true;
         }
 
-        run_session_save_job(self.capture_session_save_job(), &self.session_writer);
+        let mut job = self.capture_session_save_job();
+        if let SessionSaveJob::Save { snapshot, .. } = &mut job {
+            snapshot.next_workspace_number = snapshot.next_workspace_number.saturating_add(extra);
+        }
+        let saved = run_session_save_job(job, &self.session_writer);
+        // This save already holds any removal; saving it again before the reply is waste.
+        self.state.workspace_ids_changed = false;
         self.pane_exit_checkpoint_pending = false;
         self.session_save_deadline = None;
+        if !saved {
+            // Try again after the debounce, so a passing write failure does not lose
+            // a removal or a handed-out workspace number until the next change.
+            self.state.session_dirty = true;
+        }
+        saved
+    }
+
+    /// Saves only the workspace counter, so a pane-exit checkpoint stays what a restart restores.
+    #[must_use]
+    pub(super) fn save_workspace_counter_now(&mut self) -> bool {
+        if !self.policy.persist_session {
+            return true;
+        }
+        if let Some(thread) = self.session_save_thread.take() {
+            let _ = thread.join();
+        }
+        match self.session_writer.lock() {
+            Ok(mut writer) => {
+                let result =
+                    writer.save_workspace_counter(crate::workspace::next_workspace_number());
+                // Same as run_session_save_job: a protected unreadable session does not refuse creates.
+                result.is_ok() || writer.unloaded_held_back()
+            }
+            Err(err) => {
+                tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
+                false
+            }
+        }
     }
 
     pub(crate) fn checkpoint_session_before_pane_exit(&mut self) {
@@ -108,7 +163,7 @@ impl App {
         {
             return;
         }
-        self.save_session_now();
+        let _ = self.save_session_now();
         self.pane_exit_checkpoint_pending = true;
         self.state.session_dirty = false;
     }
@@ -116,6 +171,8 @@ impl App {
     pub(crate) fn finish_checkpointed_pane_exit(&mut self) {
         if self.pane_exit_checkpoint_pending {
             self.state.session_dirty = false;
+            // The checkpoint keeps the workspace on purpose; a stale flag would overwrite it.
+            self.state.workspace_ids_changed = false;
             self.session_save_deadline = Some(Instant::now() + SESSION_SAVE_DEBOUNCE);
         }
     }
@@ -125,23 +182,26 @@ impl App {
             self.session_save_deadline = None;
             return;
         }
-        self.save_session_now();
+        let _ = self.save_session_now();
     }
 }
 
 fn run_session_save_job(
     job: SessionSaveJob,
     writer: &std::sync::Mutex<crate::persist::SessionWriter>,
-) {
+) -> bool {
     let mut writer = match writer.lock() {
         Ok(writer) => writer,
         Err(err) => {
             tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
-            return;
+            return false;
         }
     };
-    match job {
+    let result = match job {
         SessionSaveJob::Clear => writer.clear(),
         SessionSaveJob::Save { snapshot, history } => writer.save(&snapshot, history.as_ref()),
-    }
+    };
+    // Protecting an unreadable session is on purpose and lasts until the user fixes
+    // it; counting it as a failure would refuse every new workspace meanwhile.
+    result.is_ok() || writer.unloaded_held_back()
 }

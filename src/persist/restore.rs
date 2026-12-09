@@ -270,7 +270,9 @@ fn restore_with_imports_and_failures(
 ) -> RestoreFailures<RestoredSession> {
     let history = history.filter(|history| {
         let matches = history.layout_fingerprint.is_some()
-            && history.layout_fingerprint == super::snapshot::layout_fingerprint(snapshot);
+            && (history.layout_fingerprint == super::snapshot::layout_fingerprint(snapshot)
+                || history.layout_fingerprint
+                    == super::snapshot::legacy_layout_fingerprint(snapshot));
         if !matches {
             tracing::warn!("Ignoring pane history without a matching session layout");
         }
@@ -432,6 +434,7 @@ fn restore_workspace(
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
             next_public_pane_number,
+            pane_number_unsaved: false,
             next_public_tab_number,
             active_tab: snap.active_tab.min(tabs.len().saturating_sub(1)),
             tabs,
@@ -2197,6 +2200,44 @@ mod tests {
                     .recent_unwrapped_text(10)
                     .contains("RESTORED_HISTORY"),
                 "screen history must belong to the exact saved layout"
+            );
+            for (_, runtime) in runtimes {
+                runtime.shutdown();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_keeps_history_after_a_raised_pane_counter_or_from_an_older_version() {
+        for older_version in [false, true] {
+            let (mut snapshot, mut history) = snapshot_with_saved_pane_history();
+            if older_version {
+                history.layout_fingerprint =
+                    super::super::snapshot::legacy_layout_fingerprint(&snapshot);
+            } else {
+                // A split saved the raised counter alone, after the history was saved.
+                snapshot.workspaces[0].next_public_pane_number += 1;
+            }
+            let (events, _rx) = mpsc::channel(8);
+            let (_, _, runtimes) = restore(
+                &snapshot,
+                Some(&history),
+                5,
+                40,
+                4096,
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+                false,
+                events,
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            );
+            let runtime = runtimes.values().next().unwrap();
+            assert!(
+                runtime
+                    .recent_unwrapped_text(10)
+                    .contains("RESTORED_HISTORY"),
+                "older_version: {older_version}"
             );
             for (_, runtime) in runtimes {
                 runtime.shutdown();

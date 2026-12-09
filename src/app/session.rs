@@ -19,6 +19,7 @@ impl App {
     }
 
     pub(crate) fn sync_session_save_schedule(&mut self) {
+        self.save_handed_out_pane_numbers_now();
         let workspace_ids_changed = std::mem::take(&mut self.state.workspace_ids_changed);
         if self.state.session_dirty {
             self.state.session_dirty = false;
@@ -154,6 +155,40 @@ impl App {
                 tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
                 false
             }
+        }
+    }
+
+    /// Saves the pane counter of every workspace that handed out a pane number, so a
+    /// crash inside the save debounce does not give a closed pane's id to a new pane.
+    pub(crate) fn save_handed_out_pane_numbers_now(&mut self) {
+        let counters: Vec<(String, usize)> = self
+            .state
+            .workspaces
+            .iter_mut()
+            .filter_map(|ws| {
+                std::mem::take(&mut ws.pane_number_unsaved)
+                    .then(|| (ws.id.clone(), ws.next_public_pane_number))
+            })
+            .collect();
+        if counters.is_empty() || !self.policy.persist_session {
+            return;
+        }
+        if let Some(thread) = self.session_save_thread.take() {
+            let _ = thread.join();
+        }
+        let saved = match self.session_writer.lock() {
+            Ok(mut writer) => {
+                // Same as run_session_save_job: a protected unreadable session is not a failure.
+                writer.save_pane_counters(&counters).is_ok() || writer.unloaded_held_back()
+            }
+            Err(err) => {
+                tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
+                false
+            }
+        };
+        if !saved {
+            // The full save after the debounce writes the counters too.
+            self.state.session_dirty = true;
         }
     }
 

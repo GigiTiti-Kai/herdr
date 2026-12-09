@@ -3577,6 +3577,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_split_pane_number_is_on_disk_before_its_id_is_returned() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("pane-number-saved-at-once");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.state.workspaces = vec![Workspace::test_new("pane-number-saved-at-once")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        assert!(app.save_session_now());
+        let ws_idx = 0;
+        let workspace_id = app.state.workspaces[ws_idx].id.clone();
+        let root = app.state.workspaces[ws_idx].tabs[0].root_pane;
+        let root_id = app.pane_info(ws_idx, root).unwrap().pane_id;
+        let split = |app: &mut App| {
+            let response = app.handle_api_request(crate::api::schema::Request {
+                id: "split".into(),
+                method: crate::api::schema::Method::PaneSplit(
+                    crate::api::schema::PaneSplitParams {
+                        workspace_id: None,
+                        target_pane_id: Some(root_id.clone()),
+                        direction: crate::api::schema::SplitDirection::Right,
+                        ratio: None,
+                        cwd: None,
+                        focus: false,
+                        right_click: Default::default(),
+                        env: Default::default(),
+                    },
+                ),
+            });
+            let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+            response["result"]["pane"]["pane_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("split answers with the new pane: {response}"))
+                .to_string()
+        };
+        split(&mut app);
+        // The test shell exits at once, so p3 closes by itself, as a closed pane would.
+        let closed = split(&mut app);
+        assert!(closed.ends_with(":p3"), "{closed}");
+
+        // No debounce wait: a crash right after the reply must not hand p3 out again.
+        let snapshot = crate::persist::load().expect("session saved before the splits");
+        let saved = snapshot
+            .workspaces
+            .iter()
+            .find(|ws| ws.id.as_deref() == Some(workspace_id.as_str()))
+            .expect("workspace saved");
+        assert!(
+            saved.next_public_pane_number > 3,
+            "{}",
+            saved.next_public_pane_number
+        );
+
+        let runtimes: Vec<_> = app.terminal_runtimes.drain().collect();
+        for (_terminal_id, runtime) in runtimes {
+            runtime.shutdown();
+        }
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[test]
+    fn a_pane_number_handed_out_outside_the_api_is_saved_on_the_next_loop_turn() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("pane-number-saved-by-the-loop");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.state.workspaces = vec![Workspace::test_new("pane-number-saved-by-the-loop")];
+        app.state.ensure_test_terminals();
+        assert!(app.save_session_now());
+        // A split from the keyboard, as the client input handler makes it.
+        app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.mark_session_dirty();
+        let next = app.state.workspaces[0].next_public_pane_number;
+
+        app.sync_session_save_schedule();
+
+        // No debounce wait: the layout save is still pending, the counter is not.
+        assert!(app.session_save_deadline.is_some());
+        let snapshot = crate::persist::load().expect("session saved before the split");
+        assert_eq!(snapshot.workspaces[0].next_public_pane_number, next);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[tokio::test]
     async fn workspace_close_api_saves_before_it_answers() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();
         let config_home = unique_temp_path("workspace-close-api-saved");

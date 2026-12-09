@@ -66,6 +66,50 @@ pub(super) fn save_workspace_counter_to_path(path: &Path, next: u64) -> std::io:
     save_json_to_path(path, &value)
 }
 
+/// Raise the saved pane counters of the given workspaces (by id) and leave the rest
+/// of the file as it is. A workspace that is not in the file is skipped: its own
+/// number is never handed out again, so neither are its pane ids.
+pub(super) fn save_pane_counters_to_path(
+    path: &Path,
+    counters: &[(String, usize)],
+) -> std::io::Result<()> {
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let Some(workspaces) = value
+        .get_mut("workspaces")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "session file has no workspace list",
+        ));
+    };
+    let mut raised = false;
+    for workspace in workspaces
+        .iter_mut()
+        .filter_map(serde_json::Value::as_object_mut)
+    {
+        let Some((_, next)) = counters.iter().find(|(id, _)| {
+            workspace.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())
+        }) else {
+            continue;
+        };
+        if workspace
+            .get("next_public_pane_number")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|saved| saved >= *next as u64)
+        {
+            continue;
+        }
+        workspace.insert("next_public_pane_number".into(), (*next).into());
+        raised = true;
+    }
+    if raised {
+        save_json_to_path(path, &value)
+    } else {
+        Ok(())
+    }
+}
+
 fn save_json_to_path<T: serde::Serialize>(path: &Path, snapshot: &T) -> std::io::Result<()> {
     let target = resolve_write_target(path)?;
     if let Some(parent) = target.parent() {

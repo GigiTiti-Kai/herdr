@@ -482,9 +482,25 @@ fn capture_tab(
 }
 
 pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
+    fingerprint(snapshot, true)
+}
+
+/// The fingerprint that still counted the pane counters; pane history saved before
+/// they were left out matches only this one.
+pub(super) fn legacy_layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
+    fingerprint(snapshot, false)
+}
+
+fn fingerprint(snapshot: &SessionSnapshot, without_pane_counters: bool) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
+    if without_pane_counters {
+        // A split raises the saved pane counter alone, before the layout and history are saved.
+        for workspace in value["workspaces"].as_array_mut()? {
+            workspace.as_object_mut()?.remove("next_public_pane_number");
+        }
+    }
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
@@ -728,6 +744,14 @@ mod tests {
                 Some(expected.as_str())
             );
         }
+        // A split saves the raised pane counter alone; the saved history must still match.
+        let legacy = legacy_layout_fingerprint(&snapshot);
+        snapshot.workspaces[0].next_public_pane_number += 1;
+        assert_eq!(
+            layout_fingerprint(&snapshot).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_ne!(legacy_layout_fingerprint(&snapshot), legacy);
         snapshot.workspaces.swap(0, 1);
         assert_ne!(
             layout_fingerprint(&snapshot).as_deref(),

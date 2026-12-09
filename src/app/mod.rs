@@ -3627,11 +3627,9 @@ mod tests {
             .iter()
             .find(|ws| ws.id.as_deref() == Some(workspace_id.as_str()))
             .expect("workspace saved");
-        assert!(
-            saved.next_public_pane_number > 3,
-            "{}",
-            saved.next_public_pane_number
-        );
+        assert_eq!(saved.reserved_public_pane_number, Some(4));
+        // Only the reserved number is raised: the layout waits for the full save.
+        assert_eq!(saved.next_public_pane_number, 2);
 
         let runtimes: Vec<_> = app.terminal_runtimes.drain().collect();
         for (_terminal_id, runtime) in runtimes {
@@ -3663,8 +3661,70 @@ mod tests {
         // No debounce wait: the layout save is still pending, the counter is not.
         assert!(app.session_save_deadline.is_some());
         let snapshot = crate::persist::load().expect("session saved before the split");
-        assert_eq!(snapshot.workspaces[0].next_public_pane_number, next);
+        assert_eq!(
+            snapshot.workspaces[0].reserved_public_pane_number,
+            Some(next)
+        );
 
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[tokio::test]
+    async fn a_split_whose_pane_number_cannot_be_saved_is_refused() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("split-number-save-fails");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.state.workspaces = vec![Workspace::test_new("split-number-save-fails")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        assert!(app.save_session_now());
+        let root = app.state.workspaces[0].tabs[0].root_pane;
+        let root_id = app.pane_info(0, root).unwrap().pane_id;
+        let split = |app: &mut App| -> serde_json::Value {
+            let response = app.handle_api_request(crate::api::schema::Request {
+                id: "split".into(),
+                method: crate::api::schema::Method::PaneSplit(
+                    crate::api::schema::PaneSplitParams {
+                        workspace_id: None,
+                        target_pane_id: Some(root_id.clone()),
+                        direction: crate::api::schema::SplitDirection::Right,
+                        ratio: None,
+                        cwd: None,
+                        focus: false,
+                        right_click: Default::default(),
+                        env: Default::default(),
+                    },
+                ),
+            });
+            serde_json::from_str(&response).unwrap()
+        };
+        let session = crate::session::data_dir().join("session.json");
+        // A directory where the temporary file goes makes every save fail.
+        std::fs::create_dir_all(session.with_extension("json.tmp")).unwrap();
+
+        let refused = split(&mut app);
+        assert_eq!(refused["error"]["code"], "session_save_failed", "{refused}");
+        assert_eq!(app.state.workspaces[0].tabs[0].panes.len(), 1);
+        assert_eq!(app.state.workspaces[0].next_public_pane_number, 2);
+
+        std::fs::remove_dir(session.with_extension("json.tmp")).unwrap();
+        let created = split(&mut app);
+        assert!(
+            created["result"]["pane"]["pane_id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(":p2")),
+            "{created}"
+        );
+
+        let runtimes: Vec<_> = app.terminal_runtimes.drain().collect();
+        for (_terminal_id, runtime) in runtimes {
+            runtime.shutdown();
+        }
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);
     }

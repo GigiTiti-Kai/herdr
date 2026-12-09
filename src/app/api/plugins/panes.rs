@@ -164,6 +164,13 @@ impl App {
             }
         };
         let (rows, cols) = self.state.new_pane_size(new_pane_placement);
+        if !self.reserve_pane_numbers(ws_idx, 1) {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the pane was not created",
+            );
+        }
         let previous_focus = self.state.current_pane_focus_target();
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "workspace_not_found", "workspace not found");

@@ -66,13 +66,15 @@ pub(super) fn save_workspace_counter_to_path(path: &Path, next: u64) -> std::io:
     save_json_to_path(path, &value)
 }
 
-/// Raise the saved pane counters of the given workspaces (by id) and leave the rest
-/// of the file as it is. A workspace that is not in the file is skipped: its own
-/// number is never handed out again, so neither are its pane ids.
+/// Raise the reserved pane counters of the given workspaces (by id) and leave the
+/// rest of the file as it is: the layout fingerprint leaves that key out, so the saved
+/// pane history still matches. A workspace that is not in the file is skipped: its
+/// own number is never handed out again, so neither are its pane ids.
 pub(super) fn save_pane_counters_to_path(
     path: &Path,
     counters: &[(String, usize)],
 ) -> std::io::Result<()> {
+    const KEY: &str = "reserved_public_pane_number";
     let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let Some(workspaces) = value
         .get_mut("workspaces")
@@ -93,15 +95,15 @@ pub(super) fn save_pane_counters_to_path(
         }) else {
             continue;
         };
-        if workspace
-            .get("next_public_pane_number")
-            .and_then(serde_json::Value::as_u64)
-            .is_some_and(|saved| saved >= *next as u64)
-        {
-            continue;
+        let saved = ["next_public_pane_number", KEY]
+            .iter()
+            .filter_map(|key| workspace.get(*key).and_then(serde_json::Value::as_u64))
+            .max()
+            .unwrap_or(0);
+        if saved < *next as u64 {
+            workspace.insert(KEY.into(), (*next).into());
+            raised = true;
         }
-        workspace.insert("next_public_pane_number".into(), (*next).into());
-        raised = true;
     }
     if raised {
         save_json_to_path(path, &value)

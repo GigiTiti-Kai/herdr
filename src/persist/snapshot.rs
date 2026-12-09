@@ -64,6 +64,10 @@ pub struct WorkspaceSnapshot {
     pub public_pane_numbers: HashMap<u32, usize>,
     #[serde(default)]
     pub next_public_pane_number: usize,
+    /// Raised alone when a pane number is handed out, before the next full save;
+    /// left out of the layout fingerprint so the saved pane history still matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_public_pane_number: Option<usize>,
     #[serde(default)]
     pub public_tab_numbers: Vec<usize>,
     #[serde(default)]
@@ -213,6 +217,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             worktree_space: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
+            reserved_public_pane_number: None,
             public_tab_numbers: Vec::new(),
             next_public_tab_number: 0,
             tabs: vec![tab],
@@ -359,6 +364,7 @@ fn capture_workspace(
             .map(|(pane_id, number)| (pane_id.raw(), *number))
             .collect(),
         next_public_pane_number: ws.next_public_pane_number,
+        reserved_public_pane_number: None,
         public_tab_numbers: ws.tabs.iter().map(|tab| tab.number).collect(),
         next_public_tab_number: ws.next_public_tab_number,
         tabs,
@@ -482,31 +488,20 @@ fn capture_tab(
 }
 
 pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
-    fingerprint(snapshot, true)
-}
-
-/// The fingerprint that still counted the pane counters; pane history saved before
-/// they were left out matches only this one.
-pub(super) fn legacy_layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
-    fingerprint(snapshot, false)
-}
-
-fn fingerprint(snapshot: &SessionSnapshot, without_pane_counters: bool) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
-    if without_pane_counters {
-        // A split raises the saved pane counter alone, before the layout and history are saved.
-        for workspace in value["workspaces"].as_array_mut()? {
-            workspace.as_object_mut()?.remove("next_public_pane_number");
-        }
-    }
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
     value["collapsed_space_keys"] = serde_json::to_value(collapsed).ok()?;
-    // The id counter is not layout; keep pre-upgrade pane history matching.
+    // The id counters are not layout; keep pre-upgrade pane history matching.
     value.as_object_mut()?.remove("next_workspace_number");
+    for workspace in value["workspaces"].as_array_mut()? {
+        workspace
+            .as_object_mut()?
+            .remove("reserved_public_pane_number");
+    }
     let bytes = serde_json::to_vec(&value).ok()?;
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
@@ -744,14 +739,6 @@ mod tests {
                 Some(expected.as_str())
             );
         }
-        // A split saves the raised pane counter alone; the saved history must still match.
-        let legacy = legacy_layout_fingerprint(&snapshot);
-        snapshot.workspaces[0].next_public_pane_number += 1;
-        assert_eq!(
-            layout_fingerprint(&snapshot).as_deref(),
-            Some(expected.as_str())
-        );
-        assert_ne!(legacy_layout_fingerprint(&snapshot), legacy);
         snapshot.workspaces.swap(0, 1);
         assert_ne!(
             layout_fingerprint(&snapshot).as_deref(),
@@ -839,6 +826,7 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::from([(0, 1), (1, 2)]),
                 next_public_pane_number: 3,
+                reserved_public_pane_number: None,
                 public_tab_numbers: vec![1],
                 next_public_tab_number: 2,
                 tabs: vec![TabSnapshot {
@@ -1543,6 +1531,7 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
+                reserved_public_pane_number: None,
                 public_tab_numbers: Vec::new(),
                 next_public_tab_number: 0,
                 tabs: vec![TabSnapshot {

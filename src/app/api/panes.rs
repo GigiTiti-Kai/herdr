@@ -73,6 +73,13 @@ impl App {
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
         let host_terminal_appearance = self.state.host_terminal_appearance;
+        if !self.reserve_public_numbers(ws_idx, 1, 0) {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the pane was not created",
+            );
+        }
         let previous_focus = self.state.current_pane_focus_target();
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "pane_not_found", "pane not found");
@@ -1192,6 +1199,34 @@ impl App {
             }
         };
 
+        // A pane moved into another workspace gets a new number there, and a new tab
+        // gets a new tab number: (workspace, pane numbers, tab numbers).
+        let numbered_in = match &resolved {
+            ResolvedPaneMoveDestination::ExistingTab {
+                tab_id,
+                cross_workspace: true,
+                ..
+            } => self.parse_tab_id(tab_id).map(|(ws_idx, _)| (ws_idx, 1, 0)),
+            ResolvedPaneMoveDestination::NewTab { workspace_id, .. } => {
+                self.parse_workspace_id(workspace_id).map(|ws_idx| {
+                    (
+                        ws_idx,
+                        usize::from(workspace_id != &previous_workspace_id),
+                        1,
+                    )
+                })
+            }
+            _ => None,
+        };
+        if numbered_in
+            .is_some_and(|(ws_idx, panes, tabs)| !self.reserve_public_numbers(ws_idx, panes, tabs))
+        {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the pane was not moved",
+            );
+        }
         let previous_focus = self.state.current_pane_focus_target();
         let taken = match self
             .state

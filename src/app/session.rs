@@ -19,6 +19,7 @@ impl App {
     }
 
     pub(crate) fn sync_session_save_schedule(&mut self) {
+        self.save_handed_out_numbers_now();
         let workspace_ids_changed = std::mem::take(&mut self.state.workspace_ids_changed);
         if self.state.session_dirty {
             self.state.session_dirty = false;
@@ -149,6 +150,79 @@ impl App {
                     writer.save_workspace_counter(crate::workspace::next_workspace_number());
                 // Same as run_session_save_job: a protected unreadable session does not refuse creates.
                 result.is_ok() || writer.unloaded_held_back()
+            }
+            Err(err) => {
+                tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
+                false
+            }
+        }
+    }
+
+    /// Saves the pane and tab counters of every workspace that handed out a number, so a
+    /// crash inside the save debounce does not give a closed pane's or tab's id to a new one.
+    /// The net for numbers handed out without a reservation (keyboard, commands).
+    pub(crate) fn save_handed_out_numbers_now(&mut self) {
+        let counters: Vec<(String, usize, usize)> = self
+            .state
+            .workspaces
+            .iter_mut()
+            .filter_map(|ws| {
+                std::mem::take(&mut ws.public_numbers_unsaved).then(|| {
+                    (
+                        ws.id.clone(),
+                        ws.next_public_pane_number,
+                        ws.next_public_tab_number,
+                    )
+                })
+            })
+            .collect();
+        if !counters.is_empty() && !self.save_number_counters_or_whole_session_now(&counters) {
+            // The full save after the debounce writes the counters too.
+            self.state.session_dirty = true;
+        }
+    }
+
+    /// Puts the next `panes` pane numbers and `tabs` tab numbers of a workspace on disk
+    /// before they are handed out. False means they could not be saved, and the caller
+    /// must not hand them out.
+    #[must_use]
+    pub(crate) fn reserve_public_numbers(
+        &mut self,
+        ws_idx: usize,
+        panes: usize,
+        tabs: usize,
+    ) -> bool {
+        let Some(ws) = self.state.workspaces.get(ws_idx) else {
+            return true;
+        };
+        let counters = [(
+            ws.id.clone(),
+            ws.next_public_pane_number.saturating_add(panes),
+            ws.next_public_tab_number.saturating_add(tabs),
+        )];
+        self.save_number_counters_or_whole_session_now(&counters)
+    }
+
+    /// A missing, unreadable or older-format session.json is written whole first.
+    fn save_number_counters_or_whole_session_now(
+        &mut self,
+        counters: &[(String, usize, usize)],
+    ) -> bool {
+        self.save_number_counters_now(counters)
+            || (self.save_session_now() && self.save_number_counters_now(counters))
+    }
+
+    fn save_number_counters_now(&mut self, counters: &[(String, usize, usize)]) -> bool {
+        if !self.policy.persist_session {
+            return true;
+        }
+        if let Some(thread) = self.session_save_thread.take() {
+            let _ = thread.join();
+        }
+        match self.session_writer.lock() {
+            Ok(mut writer) => {
+                // Same as run_session_save_job: a protected unreadable session is not a failure.
+                writer.save_number_counters(counters).is_ok() || writer.unloaded_held_back()
             }
             Err(err) => {
                 tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");

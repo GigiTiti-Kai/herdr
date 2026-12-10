@@ -74,6 +74,13 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
+        if !self.reserve_public_numbers(ws_idx, 1, 1) {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the tab was not created",
+            );
+        }
         let result = self
             .state
             .workspaces

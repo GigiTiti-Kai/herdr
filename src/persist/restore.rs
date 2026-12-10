@@ -336,7 +336,8 @@ fn restore_workspace(
         .max()
         .and_then(|max| max.checked_add(1))
         .unwrap_or(1)
-        .max(snap.next_public_pane_number);
+        .max(snap.next_public_pane_number)
+        .max(snap.reserved_public_pane_number.unwrap_or(0));
     let public_pane_numbers_by_old_raw =
         migrated_public_pane_numbers_by_old_raw(snap, &mut next_public_pane_number);
     let public_pane_ids_by_old_raw: HashMap<u32, String> = public_pane_numbers_by_old_raw
@@ -360,7 +361,8 @@ fn restore_workspace(
         .max()
         .and_then(|max| max.checked_add(1))
         .unwrap_or(1)
-        .max(snap.next_public_tab_number);
+        .max(snap.next_public_tab_number)
+        .max(snap.reserved_public_tab_number.unwrap_or(0));
     let mut failed_imports = 0;
 
     for (idx, tab_snap) in snap.tabs.iter().enumerate() {
@@ -432,6 +434,7 @@ fn restore_workspace(
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
             next_public_pane_number,
+            public_numbers_unsaved: false,
             next_public_tab_number,
             active_tab: snap.active_tab.min(tabs.len().saturating_sub(1)),
             tabs,
@@ -1565,6 +1568,8 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
+                reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: Vec::new(),
                 next_public_tab_number: 0,
                 tabs: vec![TabSnapshot {
@@ -1648,6 +1653,8 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::from([(10, 1), (20, 3)]),
                 next_public_pane_number: 4,
+                reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: vec![5],
                 next_public_tab_number: 6,
                 tabs: vec![TabSnapshot {
@@ -1766,6 +1773,8 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::from([(10, 1), (11, 2), (12, 3), (13, 4)]),
                 next_public_pane_number: 5,
+                reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: vec![1, 3, 4, 5],
                 next_public_tab_number: 6,
                 tabs: vec![
@@ -1850,6 +1859,8 @@ mod tests {
             worktree_space: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
+            reserved_public_pane_number: None,
+            reserved_public_tab_number: None,
             public_tab_numbers: Vec::new(),
             next_public_tab_number: 0,
             tabs: vec![TabSnapshot {
@@ -1889,6 +1900,8 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
+                reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: Vec::new(),
                 next_public_tab_number: 0,
                 tabs: vec![TabSnapshot {
@@ -2204,6 +2217,66 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_reserved_pane_number_keeps_the_saved_history_and_is_not_handed_out_again() {
+        let (snapshot, history) = snapshot_with_saved_pane_history();
+        let path = std::env::temp_dir()
+            .join(format!(
+                "herdr-reserved-pane-number-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .join("session.json");
+        super::super::io::save_to_path(&path, &snapshot).unwrap();
+        let read = |path: &std::path::Path| {
+            super::super::snapshot::parse_snapshot(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let before = super::super::snapshot::layout_fingerprint(&read(&path));
+
+        // A split or a new tab reserves its number alone, after the history was saved.
+        super::super::io::save_number_counters_to_path(&path, &[("workspace".into(), 9, 7)])
+            .unwrap();
+        let saved = read(&path);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(saved.workspaces[0].reserved_public_pane_number, Some(9));
+        assert_eq!(saved.workspaces[0].reserved_public_tab_number, Some(7));
+        assert_eq!(super::super::snapshot::layout_fingerprint(&saved), before);
+
+        let (events, _rx) = mpsc::channel(8);
+        let (workspaces, _, runtimes) = restore(
+            &saved,
+            Some(&history),
+            5,
+            40,
+            4096,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        let restored_history = runtimes
+            .values()
+            .next()
+            .unwrap()
+            .recent_unwrapped_text(10)
+            .contains("RESTORED_HISTORY");
+        for (_, runtime) in runtimes {
+            runtime.shutdown();
+        }
+        assert!(
+            restored_history,
+            "the reservation must not drop the history"
+        );
+        // The fixture's pane has no saved number, so the restore numbers it from 9 on.
+        assert!(workspaces[0].next_public_pane_number > 9);
+        assert_eq!(workspaces[0].next_public_tab_number, 7);
+    }
+
     fn snapshot_with_saved_pane_history() -> (SessionSnapshot, SessionHistorySnapshot) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let mut panes = HashMap::new();
@@ -2248,6 +2321,8 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
+                reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: Vec::new(),
                 next_public_tab_number: 0,
                 tabs: vec![TabSnapshot {
@@ -2284,6 +2359,8 @@ mod tests {
                 worktree_space: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
+                reserved_public_pane_number: None,
+                reserved_public_tab_number: None,
                 public_tab_numbers: Vec::new(),
                 next_public_tab_number: 0,
                 tabs: vec![TabSnapshot {

@@ -109,6 +109,13 @@ impl App {
             Err(message) => return encode_error(id, "invalid_layout", message),
         };
 
+        if !self.reserve_public_numbers(ws_idx, layout_leaf_count(&params.root), 1) {
+            return encode_error(
+                id,
+                "session_save_failed",
+                "could not save the session, so the layout was not applied",
+            );
+        }
         let created = {
             let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
                 return encode_error(id, "workspace_not_found", "workspace not found");

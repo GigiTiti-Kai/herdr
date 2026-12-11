@@ -86,6 +86,30 @@ jobs:
           components: rustfmt,clippy
           targets: x86_64-pc-windows-msvc
 
+      # windows-2022 image 20261207 has no unzip, which install-action runs as
+      # `unzip -q <archive>`; Windows' bsdtar extracts zip archives too.
+      - name: Provide unzip
+        if: matrix.kind == 'windows'
+        shell: bash
+        run: |
+          if ! type -P unzip >/dev/null; then
+            shim="$RUNNER_TEMP/unzip-shim"
+            mkdir -p "$shim"
+            cat > "$shim/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          exec "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "${@: -1}"
+          EOF
+            chmod +x "$shim/unzip"
+            cygpath -w "$shim" >> "$GITHUB_PATH"
+            export PATH="$shim:$PATH"
+          fi
+          probe="$RUNNER_TEMP/unzip-probe"
+          mkdir -p "$probe/in" "$probe/out"
+          echo ok > "$probe/in/probe.txt"
+          (cd "$probe/in" && "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -a -cf ../probe.zip probe.txt)
+          (cd "$probe/out" && unzip -q ../probe.zip)
+          grep -qx ok "$probe/out/probe.txt"
+
       - name: Install Rust tools
         uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
         with:

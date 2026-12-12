@@ -129,7 +129,7 @@ pub(crate) fn resolved_token_spans(
     max_width: usize,
     join: TokenJoin,
 ) -> Vec<Span<'static>> {
-    token_spans(
+    agent_token_spans(
         resolved,
         state_icon,
         state_text_style,
@@ -139,16 +139,15 @@ pub(crate) fn resolved_token_spans(
         palette,
         max_width,
         join,
-        false,
+        None,
     )
 }
 
-/// As [`resolved_token_spans`], but the width goes to the tokens in order and the row is cut at
-/// its right edge: the leading tokens (a state word, a task number) stay whole. Folded agent rows.
-/// A row with background shells and `state_text` keeps the shared fill, which already protects
-/// its state word.
-#[allow(clippy::too_many_arguments)] // mirrors resolved_token_spans
-pub(crate) fn resolved_token_spans_in_order(
+type FoldedTitleFormatter<'a> = dyn FnMut(usize, usize, &str) -> String + 'a;
+
+/// A folded card allocates width from the left and reports the final title slots.
+#[allow(clippy::too_many_arguments)] // same style inputs plus the folded title formatter
+pub(crate) fn agent_token_spans(
     resolved: &[ResolvedToken],
     state_icon: (&str, Style),
     state_text_style: Style,
@@ -158,33 +157,7 @@ pub(crate) fn resolved_token_spans_in_order(
     palette: &Palette,
     max_width: usize,
     join: TokenJoin,
-) -> Vec<Span<'static>> {
-    token_spans(
-        resolved,
-        state_icon,
-        state_text_style,
-        workspace_style,
-        secondary_style,
-        custom_style,
-        palette,
-        max_width,
-        join,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)] // the two public entries above plus the fill order
-fn token_spans(
-    resolved: &[ResolvedToken],
-    state_icon: (&str, Style),
-    state_text_style: Style,
-    workspace_style: Style,
-    secondary_style: Style,
-    custom_style: Style,
-    palette: &Palette,
-    max_width: usize,
-    join: TokenJoin,
-    in_order: bool,
+    mut folded_title: Option<&mut FoldedTitleFormatter<'_>>,
 ) -> Vec<Span<'static>> {
     let mut has_background_shells = false;
     let join_separator = |previous: &ResolvedToken, current: &ResolvedToken| match join {
@@ -216,6 +189,7 @@ fn token_spans(
             | ResolvedTokenKind::Tab(text)
             | ResolvedTokenKind::Pane(text)
             | ResolvedTokenKind::Agent(text)
+            | ResolvedTokenKind::AgentName(text)
             | ResolvedTokenKind::TerminalTitle(text)
             | ResolvedTokenKind::Worktree(text)
             | ResolvedTokenKind::Branch(text)
@@ -326,7 +300,7 @@ fn token_spans(
     let mut remaining = max_width
         .saturating_sub(separator_width + fixed_width)
         .saturating_sub(minimum);
-    if in_order && critical_state.is_none() {
+    if folded_title.is_some() && critical_state.is_none() {
         // Whole tokens from the left while they fit; the first that does not gets what is left
         // (two cells at least, else it goes) and the ones after it go.
         active.iter_mut().for_each(|active| *active = false);
@@ -472,9 +446,17 @@ fn token_spans(
                     ));
                 }
             }
-            ResolvedTokenKind::TerminalTitle(text) | ResolvedTokenKind::Custom(text) => {
+            ResolvedTokenKind::TerminalTitle(text)
+            | ResolvedTokenKind::AgentName(text)
+            | ResolvedTokenKind::Custom(text) => {
+                let value = match (&token.kind, &mut folded_title) {
+                    (ResolvedTokenKind::TerminalTitle(_), Some(format)) => {
+                        format(spans.iter().map(Span::width).sum(), budgets[index], text)
+                    }
+                    _ => truncate_end(text, budgets[index]),
+                };
                 spans.push(Span::styled(
-                    truncate_end(text, budgets[index]),
+                    value,
                     apply_token_style(custom_style, token.style),
                 ));
             }

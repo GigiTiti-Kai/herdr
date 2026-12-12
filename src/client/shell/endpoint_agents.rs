@@ -86,7 +86,14 @@ pub(super) fn render_expanded(
         hits,
         |row| row.agent.rows.len(),
         |buffer, rect, row, hits| {
-            super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            super::agent_sidebar::render_agent_row(
+                buffer,
+                rect,
+                &row.agent,
+                config,
+                &row.endpoint_id,
+                hits,
+            );
             if row.stale {
                 buffer.set_style(
                     rect,
@@ -232,6 +239,13 @@ fn agent_rows(
         })
     })
     .collect::<Vec<_>>();
+    if config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces {
+        for group in rows.chunk_by_mut(|a, b| {
+            a.endpoint_id == b.endpoint_id && a.agent.workspace_id == b.agent.workspace_id
+        }) {
+            super::agent_sidebar::shorten_names(group, |row| &mut row.agent);
+        }
+    }
     super::agent_sidebar::insert_repo_headings(
         rows.iter_mut()
             .map(|row| (&row.endpoint_id, &mut row.agent)),

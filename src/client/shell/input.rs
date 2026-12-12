@@ -234,6 +234,7 @@ impl ClientShellState {
                 },
                 other => other,
             };
+            outcome.repaint |= self.update_title_hover(&event);
             if self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }

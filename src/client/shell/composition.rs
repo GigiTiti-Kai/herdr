@@ -29,6 +29,7 @@ impl ClientShellState {
                 .fg(self.config.palette.text)
                 .bg(self.config.palette.panel_bg),
         );
+        self.agent_titles.clear();
         self.hits = ShellHitMap::default();
         let sidebar = if layout.sidebar.width > 0 {
             layout.sidebar
@@ -266,6 +267,13 @@ impl ClientShellState {
             },
         );
         self.paint_agent_footer_flash(&mut buffer);
+        let allow_hover = self.title_hover_allowed();
+        agent_titles::reconcile(
+            &mut self.agent_titles,
+            std::mem::take(&mut self.hits.agent_titles),
+            allow_hover,
+            &mut buffer,
+        );
         self.hits.panes = surface
             .panes
             .iter()
@@ -482,6 +490,16 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        if let Some(tip) = self.title_tip() {
+            let mut composed = frame.to_ratatui_buffer()?;
+            let rect = tip.render_tip(&mut composed, layout.pane_surface, &self.config);
+            occlusion.cover(rect);
+            let cursor = frame
+                .cursor
+                .clone()
+                .filter(|cursor| !contains(rect, (cursor.x, cursor.y)));
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+        }
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self

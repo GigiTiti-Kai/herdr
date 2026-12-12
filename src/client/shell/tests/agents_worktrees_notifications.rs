@@ -2896,6 +2896,122 @@ fn fold_state_of(state: &ClientShellState, workspace_id: &str) -> Option<bool> {
 }
 
 #[test]
+fn folded_title_scrolls_once_and_hover_reveals_the_full_title() {
+    use crate::config::AgentSidebarToken::{Custom, TerminalTitleStripped};
+    use std::time::{Duration, Instant};
+    let mut state = fold_shell(|agents| {
+        agents.folded_rows[1] = vec![Custom("agent_name".into()), TerminalTitleStripped];
+    });
+    state.agent_folds.insert("ws_1".into(), true);
+    let mut snapshot = fold_snapshot();
+    let title = "Review changes in the agent sidebar before shipping";
+    snapshot.agents[0].name = Some("wiki-main".into());
+    snapshot.agents[1].name = Some("wiki-astra".into());
+    snapshot.agents[0].terminal_title_stripped = Some("old".into());
+    state.set_snapshot(Box::new(snapshot.clone()));
+    state.compose(106, 30).unwrap();
+    assert!(!state.tick_agent_titles(Instant::now() + Duration::from_secs(1)));
+    snapshot.agents[0].terminal_title_stripped = Some(title.into());
+    snapshot.revision += 1;
+    let mut next_surface = surface();
+    next_surface.projection_revision = snapshot.revision;
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(next_surface);
+    let frame = state.compose(106, 30).unwrap();
+    let (x, y) = cell_symbol_position(&frame, state.hits.agent_body, "Rev");
+    let now = Instant::now();
+    assert!(state.tick_agent_titles(now + Duration::from_secs(1)));
+    let next = state.compose(106, 30).unwrap();
+    let moving = sidebar_line(&next, state.hits.agent_body, y);
+    assert!(moving.contains("Rev") && moving.contains('…'), "{moving}");
+    assert_ne!(frame_text(&next), frame_text(&frame));
+    let moved = |column| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let hover = state.handle_raw_events(vec![moved(x)]);
+    assert!(hover.actions.is_empty());
+    assert!(!state.tick_agent_titles(Instant::now() + Duration::from_millis(300)));
+    assert!(state.tick_agent_titles(Instant::now() + Duration::from_millis(450)));
+    let tip = frame_text(&state.compose(106, 30).unwrap());
+    assert!(tip.contains("wiki-main") && tip.contains(title), "{tip}");
+    assert!(state.handle_raw_events(vec![moved(0)]).repaint);
+    let hidden = frame_text(&state.compose(106, 30).unwrap());
+    assert!(!hidden.contains("wiki-main") && hidden.contains("…"));
+    assert!(!state.tick_agent_titles(Instant::now() + Duration::from_secs(5)));
+}
+
+#[test]
+fn folded_title_hover_stays_on_the_same_pane_when_the_title_grows() {
+    let mut state = fold_shell(|agents| {
+        agents.folded_rows[1] = vec![crate::config::AgentSidebarToken::TerminalTitleStripped];
+    });
+    state.agent_folds.insert("ws_1".into(), true);
+    let mut snapshot = fold_snapshot();
+    snapshot.agents[0].terminal_title_stripped = Some("old".into());
+    state.set_snapshot(Box::new(snapshot.clone()));
+    let frame = state.compose(106, 30).unwrap();
+    let (column, row) = cell_symbol_position(&frame, state.hits.agent_body, "old");
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    let title = "New title that does not fit in the sidebar";
+    snapshot.agents[0].terminal_title_stripped = Some(title.into());
+    state.set_snapshot(Box::new(snapshot));
+    state.compose(106, 30).unwrap();
+    state.tick_agent_titles(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert!(frame_text(&state.compose(106, 30).unwrap()).contains(title));
+}
+
+#[test]
+fn folded_title_scroll_preserves_the_collapse_button_and_stops() {
+    let mut state = fold_shell(|agents| {
+        agents.folded_rows = vec![vec![
+            crate::config::AgentSidebarToken::TerminalTitleStripped,
+        ]];
+        agents.row_gap = 0;
+    });
+    state.agent_folds.insert("ws_1".into(), true);
+    state.compose(106, 30).unwrap();
+    let count = usize::from(state.hits.agent_body.height);
+    let mut snapshot = fold_snapshot();
+    snapshot.agents = (0..count)
+        .map(|i| {
+            let mut agent = footer_agent(&format!("pane_{i}"), AgentStatus::Idle, i as u64, &[]);
+            agent.terminal_title_stripped = Some("old".into());
+            agent
+        })
+        .collect();
+    state.set_snapshot(Box::new(snapshot.clone()));
+    state.compose(106, 30).unwrap();
+    let toggle = state.hits.sidebar_toggle;
+    assert_eq!(state.hits.agents.last().unwrap().0.y, toggle.y);
+    snapshot.agents.last_mut().unwrap().terminal_title_stripped =
+        Some("Long title with a lot more text than fits here".into());
+    state.set_snapshot(Box::new(snapshot));
+    let first = state.compose(106, 30).unwrap();
+    assert_eq!(cell_text(&first, toggle.x, toggle.y), "«");
+    let now = std::time::Instant::now();
+    let ticks = (1..60)
+        .take_while(|i| state.tick_agent_titles(now + std::time::Duration::from_secs(*i)))
+        .count();
+    assert!((2..59).contains(&ticks));
+    let last = state.compose(106, 30).unwrap();
+    let line = sidebar_line(&last, state.hits.agent_body, toggle.y);
+    assert!(
+        line.contains("Long") && line.contains('…') && line.ends_with("here«"),
+        "{line}"
+    );
+}
+
+#[test]
 fn agent_title_click_folds_only_its_space_and_unfolds_again() {
     let mut state = fold_shell(|_| {});
     let text = frame_text(&state.compose(106, 30).expect("open frame"));

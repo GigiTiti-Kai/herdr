@@ -72,6 +72,8 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.notification")
     } else if state.copy_feedback.is_some() {
         Some("client_surface_patch.fallback.copy_feedback")
+    } else if state.title_tip().is_some() {
+        Some("client_surface_patch.fallback.agent_title")
     } else if state.link_hover_blocks_patch(patch) {
         Some("client_surface_patch.fallback.link_hover")
     } else if state.selection.is_some() {

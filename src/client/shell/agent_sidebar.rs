@@ -11,6 +11,7 @@ use ratatui::{
 use super::*;
 
 pub(super) struct AgentRow {
+    pub(super) name: String,
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
@@ -290,7 +291,7 @@ pub(super) fn render_agent_panel(
         |buffer, rect, row, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
             push_fold_hit(hits, rect, endpoint_id, row);
-            render_agent_row(buffer, rect, row, config);
+            render_agent_row(buffer, rect, row, config, endpoint_id, hits);
         },
     );
 }
@@ -417,7 +418,7 @@ fn render_pinned_agents(
         let rect = Rect::new(area.x, y, area.width, row.rows.len().max(1) as u16);
         hits.agents.push((rect, row.pane_id.clone()));
         push_fold_hit(hits, rect, endpoint_id, row);
-        render_agent_row(buffer, rect, row, config);
+        render_agent_row(buffer, rect, row, config, endpoint_id, hits);
         y = rect.bottom();
     }
     put_text(
@@ -648,9 +649,47 @@ pub(super) fn agent_rows(
         .into_iter()
         .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine, folds, &mixed))
         .collect::<Vec<_>>();
+    if config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces {
+        for group in
+            rows.chunk_by_mut(|a, b| a.workspace_id == b.workspace_id && a.pinned == b.pinned)
+        {
+            shorten_names(group, |row| row);
+        }
+    }
     // Pinned cards are drawn apart from the list, so a run never crosses that split.
     insert_repo_headings(rows.iter_mut().map(|row| (row.pinned, row)));
     rows
+}
+
+/// Only abbreviate a whole run of adjacent folded cards with the same nonempty prefix.
+pub(super) fn shorten_names<T>(group: &mut [T], row: impl Fn(&mut T) -> &mut AgentRow) {
+    let Some((first, rest)) = group.split_first_mut() else {
+        return;
+    };
+    let first = row(first);
+    if !first.folded || rest.is_empty() {
+        return;
+    }
+    let Some((prefix, suffix)) = first.name.split_once('-') else {
+        return;
+    };
+    let cut = prefix.len() + 1;
+    if prefix.is_empty()
+        || suffix.is_empty()
+        || !rest.iter_mut().all(|other| {
+            let other = row(other);
+            other.folded && other.name.len() > cut && other.name.starts_with(&first.name[..cut])
+        })
+    {
+        return;
+    }
+    for card in std::iter::once(first).chain(rest.iter_mut().map(row)) {
+        for token in card.rows.iter_mut().flatten() {
+            if let crate::ui::ResolvedTokenKind::AgentName(name) = &mut token.kind {
+                name.drain(..cut);
+            }
+        }
+    }
 }
 
 pub(super) fn agent_row(
@@ -780,6 +819,11 @@ pub(super) fn agent_row(
     let crate::ui::AgentRows { rows, toggle_row } =
         crate::ui::sidebar_agent_rows_folded(&config.agents, context, state_text, folded);
     Some(AgentRow {
+        name: if folded {
+            tokens.remove("agent_name").unwrap_or_default()
+        } else {
+            String::new()
+        },
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
         focused: agent.focused,
@@ -800,6 +844,8 @@ pub(super) fn render_agent_row(
     rect: Rect,
     row: &AgentRow,
     config: &ClientShellConfig,
+    endpoint: &ClientEndpointId,
+    hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
     let row_style = if row.focused {
@@ -830,6 +876,7 @@ pub(super) fn render_agent_row(
     } else {
         row.rows.clone()
     };
+    let mut slot = 0;
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
         // The repository heading sits at the title indent and does not push
         // the card's own first line off it.
@@ -841,13 +888,25 @@ pub(super) fn render_agent_row(
             3
         };
         let mut spans = vec![ratatui::text::Span::raw(" ".repeat(indent))];
-        // A folded card is one line: its leading tokens stay whole and the cut falls at the end.
-        let token_spans = if row.folded {
-            crate::ui::resolved_token_spans_in_order
-        } else {
-            crate::ui::resolved_token_spans
+        // The collapse button owns the last cell, even while a title is moving.
+        let mut line = Rect::new(rect.x, rect.y + index as u16, rect.width, 1);
+        if row.folded && line.intersects(hits.sidebar_toggle) {
+            line.width = hits.sidebar_toggle.x.saturating_sub(line.x);
+        }
+        let mut title = |offset: usize, width: usize, text: &str| {
+            let area = Rect::new(
+                rect.x + (indent + offset) as u16,
+                rect.y + index as u16,
+                width as u16,
+                1,
+            );
+            let key = (endpoint.clone(), row.pane_id.clone(), slot);
+            slot += 1;
+            hits.agent_titles
+                .insert(key, super::agent_titles::Title::new(area, text, row));
+            super::agent_titles::abbreviate(text, width)
         };
-        spans.extend(token_spans(
+        spans.extend(crate::ui::agent_token_spans(
             tokens,
             icon,
             status_style,
@@ -855,13 +914,13 @@ pub(super) fn render_agent_row(
             secondary,
             secondary,
             palette,
-            rect.width.saturating_sub(indent as u16) as usize,
+            line.width.saturating_sub(indent as u16) as usize,
             crate::ui::TokenJoin::Separator,
+            row.folded.then_some(&mut title),
         ));
-        Paragraph::new(Line::from(spans)).style(row_style).render(
-            Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
-            buffer,
-        );
+        Paragraph::new(Line::from(spans))
+            .style(row_style)
+            .render(line, buffer);
     }
 }
 
@@ -968,6 +1027,7 @@ mod tests {
         let rect = Rect::new(0, 0, width, rows.len() as u16);
         let mut buffer = Buffer::empty(rect);
         let row = AgentRow {
+            name: String::new(),
             pane_id: "pane_1".into(),
             status,
             focused: true,
@@ -980,7 +1040,14 @@ mod tests {
             repo: None,
             repo_heading_row: None,
         };
-        render_agent_row(&mut buffer, rect, &row, &config);
+        render_agent_row(
+            &mut buffer,
+            rect,
+            &row,
+            &config,
+            &ClientEndpointId::Local,
+            &mut ShellHitMap::default(),
+        );
         (buffer, config)
     }
 
@@ -1302,7 +1369,14 @@ fold_toggle_token = "$group"
             .flat_map(|row| {
                 let rect = Rect::new(0, 0, width, row.rows.len().max(1) as u16);
                 let mut buffer = Buffer::empty(rect);
-                render_agent_row(&mut buffer, rect, row, config);
+                render_agent_row(
+                    &mut buffer,
+                    rect,
+                    row,
+                    config,
+                    &ClientEndpointId::Local,
+                    &mut ShellHitMap::default(),
+                );
                 (0..rect.height)
                     .map(|y| row_text(&buffer, y))
                     .collect::<Vec<_>>()
@@ -1741,6 +1815,85 @@ fold_toggle_token = "$group"
                 "{title:?}: {lines:?}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "manual fixed-geometry folded agent rendering profile"]
+    fn folded_title_render_scale_profile() {
+        let layout = r#"
+rows = [["$group"]]
+folded_rows = [["$group"], ["state_icon", "$agent_status", "$agent_name", "terminal_title_stripped"]]
+fold_toggle_token = "$group"
+row_gap = 0
+"#;
+        for count in [1, 15] {
+            let (snapshot, config) = token_space(count, layout, |i, agent| {
+                agent.name = Some(format!("wiki-{i}"));
+                agent.terminal_title_stripped = Some("採点規約の変更点をすべて確認して共有".into());
+            });
+            let area = Rect::new(0, 0, 40, 36);
+            let mut buffer = Buffer::empty(area);
+            let mut titles = agent_titles::Titles::default();
+            let local = HashMap::from([("ws_1".into(), true)]);
+            let remote = HashMap::new();
+            let mut samples = Vec::new();
+            for _ in 0..200 {
+                let mut hits = ShellHitMap::default();
+                let start = std::time::Instant::now();
+                render_agent_panel(
+                    &mut buffer,
+                    area,
+                    &snapshot,
+                    &config,
+                    &mut 0,
+                    &ClientEndpointId::Local,
+                    AgentFolds {
+                        local: &local,
+                        remote: &remote,
+                    },
+                    &mut hits,
+                );
+                agent_titles::reconcile(&mut titles, hits.agent_titles, true, &mut buffer);
+                samples.push(start.elapsed().as_nanos());
+                assert_eq!(titles.len(), count);
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "folded agents={count} median_ns={} p95_ns={}",
+                samples[100], samples[190]
+            );
+        }
+    }
+
+    #[test]
+    fn folded_title_keeps_both_ends_and_drops_only_a_shared_name_prefix() {
+        let layout = r#"
+rows = [["$agent_name"]]
+folded_rows = [["$group"], ["$agent_name", "terminal_title_stripped"]]
+fold_toggle_token = "$group"
+"#;
+        let (mut snapshot, config) = token_space(2, layout, |i, agent| {
+            agent.name = Some(["wiki-main", "wiki-astra"][i].into());
+            agent.terminal_title_stripped = Some("採点規約の変更点をすべて確認".into());
+        });
+        let folds = HashMap::from([("ws_1".to_string(), true)]);
+        let lines = panel_lines_at(&snapshot, &config, Some(&folds), 25);
+        for name in ["main", "astra"] {
+            assert!(
+                lines.iter().any(|s| s.trim().starts_with(name)
+                    && s.replace(' ', "").contains("採点")
+                    && s.contains('…')
+                    && s.replace(' ', "").ends_with("確認")),
+                "{lines:?}"
+            );
+        }
+        assert!(panel_lines(&snapshot, &config, None)
+            .iter()
+            .any(|s| s.contains("wiki-main")));
+        snapshot.agents[1].name = Some("main".into());
+        assert!(panel_lines(&snapshot, &config, Some(&folds))
+            .iter()
+            .any(|s| s.contains("wiki-main")));
     }
 
     #[test]

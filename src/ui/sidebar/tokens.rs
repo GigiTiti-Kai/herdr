@@ -19,6 +19,7 @@ pub(crate) enum ResolvedTokenKind {
     Tab(String),
     Pane(String),
     Agent(String),
+    AgentName(String),
     TerminalTitle(String),
     Worktree(String),
     Branch(String),
@@ -36,6 +37,7 @@ impl ResolvedTokenKind {
             | Self::Tab(value)
             | Self::Pane(value)
             | Self::Agent(value)
+            | Self::AgentName(value)
             | Self::TerminalTitle(value)
             | Self::Worktree(value)
             | Self::Branch(value)
@@ -290,12 +292,11 @@ fn resolve_agent_row(
                     .get(name)
                     .filter(|value| name != "background_shells" || !value.is_empty())
                     .cloned()
-                    .map(|value| {
-                        if name == "background_shells" {
-                            ResolvedTokenKind::BackgroundShells(value)
-                        } else {
-                            ResolvedTokenKind::Custom(value)
-                        }
+                    .map(|value| match name.as_str() {
+                        "background_shells" => ResolvedTokenKind::BackgroundShells(value),
+                        "agent_name" => ResolvedTokenKind::AgentName(value),
+                        "task_title" => ResolvedTokenKind::TerminalTitle(value),
+                        _ => ResolvedTokenKind::Custom(value),
                     }),
                 AgentSidebarToken::Styled { .. } => None,
             }?;

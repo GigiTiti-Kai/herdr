@@ -536,6 +536,12 @@ pub(crate) fn render_sidebar(
         }
     }
 
+    hits.sidebar_toggle = Rect::new(
+        area.right().saturating_sub(2),
+        area.bottom().saturating_sub(1),
+        u16::from(area.width > 1),
+        u16::from(area.height > 0),
+    );
     super::render_agent_panel(
         buffer,
         detail_area,
@@ -547,12 +553,6 @@ pub(crate) fn render_sidebar(
         hits,
     );
 
-    hits.sidebar_toggle = Rect::new(
-        area.right().saturating_sub(2),
-        area.bottom().saturating_sub(1),
-        u16::from(area.width > 1),
-        u16::from(area.height > 0),
-    );
     put_text(
         buffer,
         hits.sidebar_toggle.x,

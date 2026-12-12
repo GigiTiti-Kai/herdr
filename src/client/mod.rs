@@ -2326,6 +2326,7 @@ async fn run_client_loop(
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_agent_footer_flash(now)
+                            | shell.tick_agent_titles(now)
                             | shell.tick_endpoint_error(now);
                         let frame = outcome
                             .repaint

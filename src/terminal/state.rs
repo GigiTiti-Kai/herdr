@@ -272,9 +272,9 @@ impl TerminalState {
     }
 
     pub(crate) fn terminal_title_stripped(&self) -> Option<String> {
-        self.terminal_title
-            .as_deref()
-            .and_then(super::stripped_terminal_title)
+        self.terminal_title.as_deref().and_then(|title| {
+            super::stripped_agent_terminal_title(title, self.effective_known_agent())
+        })
     }
 
     pub(crate) fn set_terminal_title(&mut self, title: Option<String>) -> TerminalTitleChange {
@@ -6431,5 +6431,20 @@ mod tests {
             terminal.hook_authority.as_ref().unwrap().source,
             "custom:pi"
         );
+    }
+
+    #[test]
+    fn hermes_terminal_title_is_presented_as_its_session_name() {
+        let mut terminal = test_terminal();
+        let title = "✓ fix sidebar · claude-opus-5-5 · ~/chat";
+        terminal.set_terminal_title(Some(title.into()));
+        assert_eq!(terminal.terminal_title_stripped().as_deref(), Some(title));
+
+        terminal.set_detected_state(Some(Agent::Hermes), AgentState::Idle);
+        assert_eq!(
+            terminal.terminal_title_stripped().as_deref(),
+            Some("fix sidebar")
+        );
+        assert_eq!(terminal.terminal_title.as_deref(), Some(title));
     }
 }

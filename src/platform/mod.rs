@@ -3,6 +3,19 @@
 //! Centralizes OS-dependent behavior behind a clean boundary so core
 //! modules don't scatter `#[cfg]` branches through product logic.
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn local_media_supported() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn open_local_media(_target: &str) -> std::io::Result<Option<std::process::Child>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "local media opening requires WSL",
+    ))
+}
+
 #[cfg(unix)]
 pub(crate) mod ssh_agent;
 

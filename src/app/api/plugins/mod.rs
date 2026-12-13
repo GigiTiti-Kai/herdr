@@ -319,7 +319,7 @@ impl App {
         params: PaneLinkActivateParams,
     ) -> String {
         match self.read_checked_pane_link(&id, &params, "resolution", |runtime, col, row| {
-            runtime.link_regions_at(col, row, crate::app::actions::url_byte_range)
+            runtime.link_regions_at(col, row, crate::app::actions::link_byte_range)
         }) {
             Ok((_, regions)) => encode_success(id, ResponseResult::PaneLinkResolved { regions }),
             Err(error) => error,
@@ -922,6 +922,47 @@ mod tests {
         let response: serde_json::Value =
             serde_json::from_str(&app.handle_pane_link_resolve("hover".into(), params)).unwrap();
         assert_eq!(response["error"]["code"], "stale_target");
+    }
+
+    #[tokio::test]
+    async fn local_media_pane_link_resolves_and_activates_without_server_side_opening() {
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("local-media")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let public_id = app.public_pane_id(0, pane_id).unwrap();
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let (runtime, mut rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 4);
+        // Missing files still resolve: only the client click path may inspect local files.
+        runtime.test_process_pty_bytes(b"/nonexistent/herdr-media/astra.mp4");
+        let revision = runtime.content_seq();
+        app.terminal_runtimes.insert(terminal_id, runtime);
+        let params = PaneLinkActivateParams {
+            pane_id: public_id,
+            viewport_row: 0,
+            col: 2,
+            content_revision: Some(revision),
+            offset_from_bottom: Some(0),
+        };
+        let response = app.handle_pane_link_resolve("resolve".into(), params.clone());
+        assert!(
+            matches!(response_result(&response), ResponseResult::PaneLinkResolved { regions } if regions.len() == 1)
+        );
+        let response = app.handle_pane_link_activate("activate".into(), params.clone());
+        assert!(
+            matches!(response_result(&response), ResponseResult::PaneLinkActivated { url: Some(url), handled: false } if url == "/nonexistent/herdr-media/astra.mp4")
+        );
+        let stale = PaneLinkActivateParams {
+            content_revision: Some(revision + 2),
+            ..params
+        };
+        let response: serde_json::Value =
+            serde_json::from_str(&app.handle_pane_link_activate("stale".into(), stale)).unwrap();
+        assert_eq!(response["error"]["code"], "stale_content");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

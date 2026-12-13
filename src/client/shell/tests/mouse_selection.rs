@@ -72,6 +72,7 @@ fn selection_release_copies_latest_position_before_deferred_paint() {
 #[test]
 fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.local_media_supported = true;
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("pane frame");
@@ -134,12 +135,15 @@ fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
         "https://example.test",
         "file:///C:/Code/note.md",
         "obsidian://open?vault=meta",
+        "/home/me/movie.mp4",
     ] {
         assert!(
             activate(&mut state, url, true).is_empty(),
             "claimed links belong to plugins"
         );
-        if !url.starts_with("https:") {
+        if crate::app::actions::safe_web_url(url).is_none()
+            && crate::local_media::path(url).is_none()
+        {
             assert!(
                 matches!(
                     &activate(&mut state, url, false)[..],
@@ -148,6 +152,10 @@ fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
                 "unclaimed non-web links must not open externally"
             );
         }
+    }
+    for url in ["/home/me/動画.mp4", "file:///home/me/image%20space.png"] {
+        assert!(matches!(&activate(&mut state, url, false)[..],
+            [ClientShellAction::OpenLocalMedia(target)] if target == url));
     }
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
     let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
@@ -183,6 +191,46 @@ fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
             if matches!(&events[..], [ClientPaneInputEvent::Mouse { modifiers, .. }]
                 if *modifiers == KeyModifiers::CONTROL.bits())));
     assert!(state.selection.is_none());
+}
+
+#[test]
+fn local_media_ctrl_click_from_ssh_replays_instead_of_opening() {
+    use crate::client::endpoint::{ClientEndpointStatus, ProfileId, SavedSshEndpoint};
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let profile = SavedSshEndpoint {
+        id: ProfileId::generate(),
+        label: "remote".into(),
+        target: "host".into(),
+        session: "default".into(),
+        enabled: true,
+    };
+    let endpoint = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&endpoint, ClientEndpointStatus::Online);
+    state.set_endpoint_snapshot(&endpoint, Box::new(snapshot()));
+    assert!(state.activate_endpoint_projection(&endpoint));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).unwrap();
+    let pane = &state.hits.panes[0];
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: pane.inner_rect.x,
+        row: pane.inner_rect.y,
+        modifiers: KeyModifiers::CONTROL,
+    };
+    let input = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+    let [ClientShellAction::Endpoint { request, .. }] = &input.actions[..] else {
+        panic!("activation")
+    };
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::PaneLinkActivated {
+            url: Some("/home/me/astra.mp4".into()),
+            handled: false,
+        }),
+    );
+    assert!(matches!(&actions[..], [ClientShellAction::ReplayMouse(_)]));
 }
 
 #[test]

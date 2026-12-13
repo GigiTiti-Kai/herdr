@@ -56,6 +56,16 @@ pub(super) fn dispatch_client_shell_actions(
                 }
             }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
+            shell::ClientShellAction::OpenLocalMedia(target) => {
+                if server_graphics_files_allowed(endpoints.active_id(), is_remote_client_process())
+                {
+                    match crate::platform::open_local_media(&target) {
+                        Ok(Some(child)) => detached_process_children.push(child),
+                        Ok(None) => {}
+                        Err(err) => warn!(err = %err, "failed to open local media"),
+                    }
+                }
+            }
             shell::ClientShellAction::Keybind(action) => {
                 debug!(
                     ?action,

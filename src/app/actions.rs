@@ -1048,14 +1048,22 @@ impl AppState {
 pub(super) fn url_from_link_target(target: crate::ghostty::LinkTarget) -> Option<String> {
     match target {
         crate::ghostty::LinkTarget::Uri(uri) => Some(uri),
-        crate::ghostty::LinkTarget::Text { text, clicked_byte } => {
-            url_at_byte(&text, clicked_byte).map(str::to_owned)
-        }
+        crate::ghostty::LinkTarget::Text { text, clicked_byte } => url_at_byte(&text, clicked_byte)
+            .map(str::to_owned)
+            .or_else(|| {
+                let range = crate::local_media::byte_range(&text, clicked_byte)?;
+                text.get(range).map(str::to_owned)
+            }),
     }
 }
 
 pub(crate) fn safe_web_url(url: &str) -> Option<&str> {
     (url.starts_with("http://") || url.starts_with("https://")).then_some(url)
+}
+
+pub(super) fn link_byte_range(text: &str, clicked_byte: usize) -> Option<std::ops::Range<usize>> {
+    url_byte_range(text, clicked_byte)
+        .or_else(|| crate::local_media::byte_range(text, clicked_byte))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2545,6 +2553,38 @@ mod tests {
             .viewport_link_regions(0, 2, url_byte_range)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn local_media_link_activation_uses_existing_terminal_targets() {
+        let path = "/home/me/動画/astra.mp4";
+        let mut terminal = crate::ghostty::Terminal::new(20, 4, 1024).unwrap();
+        terminal.write(path.as_bytes());
+        // The original web-only resolver cannot resolve this terminal token.
+        let crate::ghostty::LinkTarget::Text { text, clicked_byte } =
+            terminal.viewport_link_target(3, 0).unwrap().unwrap()
+        else {
+            panic!("text target")
+        };
+        assert!(url_at_byte(&text, clicked_byte).is_none());
+        assert_eq!(
+            url_from_link_target(terminal.viewport_link_target(3, 0).unwrap().unwrap()).as_deref(),
+            Some(path)
+        );
+        assert_eq!(
+            url_from_link_target(terminal.viewport_link_target(0, 1).unwrap().unwrap()).as_deref(),
+            Some(path)
+        );
+        let regions = terminal
+            .viewport_link_regions(0, 1, link_byte_range)
+            .unwrap();
+        assert_eq!(regions.len(), 2);
+        let uri = "file:///home/me/%E5%8B%95%E7%94%BB%20space.png";
+        terminal.write(format!("\r\n\x1b]8;;{uri}\x07画像\x1b]8;;\x07").as_bytes());
+        assert_eq!(
+            url_from_link_target(terminal.viewport_link_target(0, 2).unwrap().unwrap()).as_deref(),
+            Some(uri)
+        );
     }
 
     #[test]

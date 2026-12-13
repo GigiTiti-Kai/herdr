@@ -714,6 +714,17 @@ impl ClientShellState {
                         self.url_click_consumes_until_up = completed_before_release;
                         (false, vec![ClientShellAction::OpenSafeWebUrl(url)])
                     }
+                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated {
+                        url: Some(url),
+                        handled: false,
+                    }) if self.active_endpoint_id.is_local()
+                        && self.local_media_supported
+                        && crate::local_media::path(&url).is_some()
+                        && replay.is_some() =>
+                    {
+                        self.url_click_consumes_until_up = completed_before_release;
+                        (false, vec![ClientShellAction::OpenLocalMedia(url)])
+                    }
                     Ok(crate::api::schema::ResponseResult::PaneLinkActivated { .. }) => {
                         (false, replay_action(replay))
                     }

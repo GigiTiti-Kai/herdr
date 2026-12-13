@@ -257,7 +257,11 @@ impl ClientShellState {
         };
         let hyperlink = hyperlink_at(target.col, target.row)?;
         let uri = surface.frame.hyperlinks.get(hyperlink as usize)?;
-        if crate::app::actions::safe_web_url(uri).is_none() {
+        if crate::app::actions::safe_web_url(uri).is_none()
+            && !(self.local_media_supported
+                && self.active_endpoint_id.is_local()
+                && crate::local_media::path(uri).is_some())
+        {
             return Some(Vec::new());
         }
         let width = usize::from(rect.width);

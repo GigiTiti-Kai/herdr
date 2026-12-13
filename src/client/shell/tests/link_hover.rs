@@ -315,22 +315,28 @@ fn ctrl_hover_is_silent_when_unsupported_or_rejected() {
 
 #[test]
 fn ctrl_hover_explicit_wide_label_includes_the_spacer_cell() {
-    let mut state = hover_state();
-    state.set_endpoint_methods(Some(vec![]));
-    let mut next = surface();
-    next.surface_revision += 1;
-    next.frame.hyperlinks.push("https://example.com/".into());
-    next.frame.cells[1].symbol = "界".into();
-    next.frame.cells[1].hyperlink = Some(0);
-    next.frame.cells[2].symbol = "".into();
-    state.set_pane_surface(next);
-    let mouse = hover_mouse(&state, 2, 0);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
-    assert!(outcome.actions.is_empty());
-    assert!(outcome.repaint);
-    let regions = &state.link_hover.as_ref().unwrap().regions;
-    assert_eq!(regions.len(), 1);
-    assert_eq!((regions[0].start_col, regions[0].end_col), (1, 2));
+    for destination in [
+        "https://example.com/",
+        "file:///nonexistent/画像%20space.png",
+    ] {
+        let mut state = hover_state();
+        state.local_media_supported = true;
+        state.set_endpoint_methods(Some(vec![]));
+        let mut next = surface();
+        next.surface_revision += 1;
+        next.frame.hyperlinks.push(destination.into());
+        next.frame.cells[1].symbol = "界".into();
+        next.frame.cells[1].hyperlink = Some(0);
+        next.frame.cells[2].symbol = "".into();
+        state.set_pane_surface(next);
+        let mouse = hover_mouse(&state, 2, 0);
+        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+        assert!(outcome.actions.is_empty());
+        assert!(outcome.repaint);
+        let regions = &state.link_hover.as_ref().unwrap().regions;
+        assert_eq!(regions.len(), 1);
+        assert_eq!((regions[0].start_col, regions[0].end_col), (1, 2));
+    }
 }
 
 #[test]

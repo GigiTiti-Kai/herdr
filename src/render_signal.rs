@@ -62,6 +62,16 @@ impl RenderSignal {
             .immediate_pty_sources = sources;
     }
 
+    pub(crate) fn has_only_pty_output(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.request.generic
+            && state.request.terminal_title_sources.is_empty()
+            && !state.request.pty_sources.is_empty()
+    }
+
     pub(crate) fn has_immediate_work(&self) -> bool {
         let state = self
             .state

@@ -3661,6 +3661,36 @@ async fn client_shell_mouse_motion_delivers_without_render_when_foreground() {
 }
 
 #[tokio::test]
+async fn pty_output_deadline_only_coalesces_continuous_output() {
+    let mut server = test_headless_server();
+    let pane = crate::layout::PaneId::from_raw(1);
+    server.app.render_dirty.take();
+    server
+        .app
+        .render_dirty
+        .set_immediate_pty_sources(HashSet::from([pane]));
+    server.app.render_dirty.request_pty(pane);
+    let start = Instant::now();
+    assert_eq!(server.pty_output_deadline(start), None);
+
+    server.app.record_render_attempt(start, true);
+    let next = start + Duration::from_millis(16);
+    let deadline = start + Duration::from_millis(32);
+    assert_eq!(server.pty_output_deadline(next), Some(deadline));
+    assert_eq!(server.pty_output_deadline(deadline), None);
+
+    server.note_interactive_input(pane, next);
+    assert_eq!(server.pty_output_deadline(next), None);
+    server.interactive_input_deadlines.clear();
+    server.app.render_dirty.request_terminal_title(pane);
+    assert_eq!(server.pty_output_deadline(next), None);
+    server.app.render_dirty.take();
+    server.app.render_dirty.request_pty(pane);
+    server.app.render_dirty.request_generic();
+    assert_eq!(server.pty_output_deadline(next), None);
+}
+
+#[tokio::test]
 async fn client_shell_split_echo_bypasses_cadence_with_bounded_visible_burst() {
     let mut server = test_headless_server();
     let mut input_rx = install_focused_test_runtime(&mut server, b"PS> old");

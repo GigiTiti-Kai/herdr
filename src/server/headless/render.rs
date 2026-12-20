@@ -24,6 +24,15 @@ impl HeadlessServer {
             })
     }
 
+    // Coalesce streaming output to about 30 Hz without delaying input echo or UI updates.
+    pub(super) fn pty_output_deadline(&self, now: Instant) -> Option<Instant> {
+        let deadline = self.app.last_presentation_at? + Duration::from_millis(32);
+        (now < deadline
+            && self.app.render_dirty.has_only_pty_output()
+            && !self.can_render_interactive(now))
+        .then_some(deadline)
+    }
+
     pub(super) fn record_interactive_render(&mut self, now: Instant) {
         let (epoch, used) = self.interactive_render_budget.get_or_insert((now, 0));
         if now.duration_since(*epoch) >= crate::app::MIN_RENDER_INTERVAL {

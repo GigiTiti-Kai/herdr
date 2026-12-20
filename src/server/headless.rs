@@ -553,7 +553,17 @@ impl HeadlessServer {
                 && !render_cadence_due
                 && !presentation_due
                 && self.can_render_interactive(now);
-            if needs_render && (render_cadence_due || presentation_due || interactive_due) {
+            let output_deadline =
+                if needs_render && !needs_full_render && !needs_graphics_render && !interactive_due
+                {
+                    self.pty_output_deadline(now)
+                } else {
+                    None
+                };
+            if needs_render
+                && output_deadline.is_none()
+                && (render_cadence_due || presentation_due || interactive_due)
+            {
                 crate::render_prof::event("render.attempt");
                 let render_request = self.app.render_dirty.take();
                 let pty_dirty = !render_request.pty_sources.is_empty();
@@ -614,11 +624,13 @@ impl HeadlessServer {
                 .app
                 .next_headless_loop_deadline_with_git_refresh(
                     now,
-                    needs_render,
+                    needs_render && output_deadline.is_none(),
                     self.git_refresh_scheduled(),
                 )
-                .map(|deadline| deadline.min(now + CLIENT_ACCEPT_POLL_INTERVAL))
-                .or(Some(now + CLIENT_ACCEPT_POLL_INTERVAL));
+                .into_iter()
+                .chain(output_deadline)
+                .chain(Some(now + CLIENT_ACCEPT_POLL_INTERVAL))
+                .min();
             let next_deadline = self
                 .pending_alt_screen_reads
                 .iter()

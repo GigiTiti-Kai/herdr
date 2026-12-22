@@ -117,7 +117,7 @@ struct Client {
 
 impl Client {
     fn send(&mut self, request: Value) {
-        writeln!(self.stream, "{request}").unwrap();
+        write_json_line(&mut self.stream, &request).unwrap();
     }
 
     fn subscribe(&mut self, id: &str, subscriptions: Value) {

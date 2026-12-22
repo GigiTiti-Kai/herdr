@@ -928,6 +928,13 @@ fn run_mouse_conformance() -> Report {
                                 None => owned = true,
                             }
                         }
+                        // Alt-left belongs to the pane selection even when the app tracks the mouse.
+                        if mods == ghostty::MOD_ALT
+                            && matches!(gesture_name, "click-left" | "drag-left")
+                        {
+                            assert!(actual.is_empty(), "{pane_name}: Alt+{gesture_name} leaked");
+                            owned = true;
+                        }
                         if owned {
                             tally.herdr_owned += 1;
                             report.owned.push(format!(

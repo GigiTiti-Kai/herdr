@@ -2684,7 +2684,7 @@ mod tests {
         let mut params = PaneSelectionReadParams {
             pane_id: public_pane_id.clone(),
             anchor: crate::api::schema::PaneTextPoint { row: 0, col: 0 },
-            cursor: crate::api::schema::PaneTextPoint { row: 0, col: 4 },
+            cursor: crate::api::schema::PaneTextPoint { row: 1, col: 4 },
             content_revision: Some(revision),
         };
         assert_eq!(
@@ -2699,7 +2699,7 @@ mod tests {
             success.result,
             ResponseResult::PaneSelection {
                 pane_id: public_pane_id,
-                text: "hello".into(),
+                text: "hello world\nagent".into(),
             }
         );
     }

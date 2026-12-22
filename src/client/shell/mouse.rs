@@ -2383,7 +2383,11 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .cloned();
                 if let Some(hit) = pane_hit {
-                    if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
+                    // Alt alone starts a pane-local selection; its drag/release stays owned above.
+                    let select_text = self.config.mouse_capture
+                        && mouse.modifiers == crossterm::event::KeyModifiers::ALT;
+                    if hit.mouse_reporting && !select_text && super::contains(hit.inner_rect, point)
+                    {
                         self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
                         self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
                             last_position: self.pane_mouse_position(&hit, mouse),

@@ -1028,6 +1028,141 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
 }
 
 #[test]
+fn alt_drag_selects_only_the_starting_pane_and_preserves_copy_policy() {
+    for copy_on_select in [false, true] {
+        for release_modifiers in [KeyModifiers::ALT, KeyModifiers::empty()] {
+            let mut state =
+                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+            state.config.copy_on_select = copy_on_select;
+            state.set_snapshot(Box::new(snapshot()));
+            let mut panes = surface();
+            let buffer = Buffer::with_lines(["one! next", "two! side"]);
+            panes.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+            panes.panes[0].mouse_reporting = true;
+            let mut neighbor = panes.panes[0].clone();
+            neighbor.pane_id = "pane_2".into();
+            neighbor.rect.x = 5;
+            neighbor.inner_rect.x = 5;
+            neighbor.focused = false;
+            panes.panes.push(neighbor);
+            state.set_pane_surface(panes);
+            state.compose(106, 20).expect("two panes");
+            let pane = state.hits.panes[0].clone();
+            let neighbor = state.hits.panes[1].clone();
+            let pressed = state.handle_input_bytes(
+                format!(
+                    "\x1b[<8;{};{}M",
+                    pane.inner_rect.x + 1,
+                    pane.inner_rect.y + 1
+                )
+                .as_bytes(),
+            );
+            assert!(pressed.requests.is_empty());
+            assert!(state.pane_mouse_gesture.is_none());
+            assert_eq!(state.selection.as_ref().unwrap().pane_id, "pane_1");
+
+            let drag = MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: neighbor.inner_rect.x + 2,
+                row: neighbor.inner_rect.y + 1,
+                modifiers: release_modifiers,
+            };
+            let dragged = state.handle_raw_events(vec![RawInputEvent::Mouse(drag)]);
+            assert!(dragged.requests.is_empty() && dragged.actions.is_empty());
+            assert_eq!(
+                state.selection.as_ref().unwrap().ordered_cells(),
+                ((0, 0), (1, 3))
+            );
+            let mut copied = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                ..drag
+            })]);
+            assert!(copied.requests.is_empty());
+            if !copy_on_select {
+                assert!(copied.actions.is_empty());
+                assert!(state.selection.as_ref().unwrap().is_finalized());
+                copied = state.handle_raw_events(vec![RawInputEvent::Key(
+                    crate::input::TerminalKey::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                )]);
+                assert!(copied.requests.is_empty());
+            }
+            assert!(state.selection.is_none());
+            let [ClientShellAction::Endpoint { request, .. }] = &copied.actions[..] else {
+                panic!("expected selection extraction");
+            };
+            assert!(matches!(&request.method,
+                crate::api::schema::Method::PaneSelectionRead(params)
+                    if params.pane_id == "pane_1"
+                        && params.anchor == crate::api::schema::PaneTextPoint { row: 0, col: 0 }
+                        && params.cursor == crate::api::schema::PaneTextPoint { row: 1, col: 3 }
+                        && params.content_revision.is_none()
+            ));
+            let (_, actions) = state.handle_endpoint_result(
+                "boot-1",
+                &request.id,
+                Ok(crate::api::schema::ResponseResult::PaneSelection {
+                    pane_id: "pane_1".into(),
+                    text: "one!\ntwo!".into(),
+                }),
+            );
+            assert!(matches!(&actions[..],
+                [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"one!\ntwo!"));
+        }
+    }
+}
+
+#[test]
+fn alt_selection_does_not_change_app_gestures_wheel_or_capture_off() {
+    for (capture, modifiers) in [
+        (true, KeyModifiers::empty()),
+        (true, KeyModifiers::ALT | KeyModifiers::SHIFT),
+        (false, KeyModifiers::ALT),
+    ] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.config.mouse_capture = capture;
+        state.set_snapshot(Box::new(snapshot()));
+        let mut panes = surface();
+        panes.panes[0].mouse_reporting = true;
+        state.set_pane_surface(panes);
+        state.compose(106, 20).expect("pane frame");
+        let pane = state.hits.panes[0].clone();
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::ScrollUp,
+            MouseEventKind::ScrollDown,
+        ] {
+            let forwarded = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column: pane.inner_rect.x,
+                row: pane.inner_rect.y,
+                modifiers,
+            })]);
+            assert!(state.selection.is_none());
+            assert!(matches!(&forwarded.requests[..],
+                [ClientMessage::ClientShellPaneInput { pane_id, events }]
+                    if pane_id == "pane_1" && matches!(&events[..],
+                        [ClientPaneInputEvent::Mouse { kind: sent, modifiers: sent_modifiers, .. }]
+                            if Some(*sent) == crate::protocol::ClientMouseKind::from_crossterm(kind)
+                                && *sent_modifiers == modifiers.bits())));
+        }
+        // Alt-wheel alone must also remain an app event when capture is enabled.
+        let wheel = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: pane.inner_rect.x,
+            row: pane.inner_rect.y,
+            modifiers: KeyModifiers::ALT,
+        })]);
+        assert!(matches!(
+            &wheel.requests[..],
+            [ClientMessage::ClientShellPaneInput { .. }]
+        ));
+        assert!(state.selection.is_none());
+    }
+}
+
+#[test]
 fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
@@ -1041,7 +1176,7 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: pane.inner_rect.x + 2,
         row: pane.inner_rect.y + 1,
-        modifiers: KeyModifiers::ALT,
+        modifiers: KeyModifiers::ALT | KeyModifiers::SHIFT,
     })]);
     let [ClientMessage::ClientShellPaneInput { pane_id, events }] = &click.requests[..] else {
         panic!("pane application click should use targeted canonical input");
@@ -1056,13 +1191,13 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
             position: ClientMousePosition::Cell { column: 2, row: 1 },
             modifiers,
             ..
-        }] if *modifiers == KeyModifiers::ALT.bits()
+        }] if *modifiers == (KeyModifiers::ALT | KeyModifiers::SHIFT).bits()
     ));
     let moved = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Moved,
         column: 0,
         row: 0,
-        modifiers: KeyModifiers::ALT,
+        modifiers: KeyModifiers::ALT | KeyModifiers::SHIFT,
     })]);
     assert!(moved.requests.is_empty());
     assert!(state.pane_mouse_gesture.is_some());
@@ -1072,7 +1207,7 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
             kind: MouseEventKind::Up(MouseButton::Left),
             column: 0,
             row: 0,
-            modifiers: KeyModifiers::ALT,
+            modifiers: KeyModifiers::ALT | KeyModifiers::SHIFT,
         })]);
     assert!(matches!(
         &release.requests[..],

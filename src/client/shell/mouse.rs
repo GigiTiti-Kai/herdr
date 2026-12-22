@@ -954,7 +954,12 @@ impl ClientShellState {
         if self.popup_terminal_id.is_some() {
             return;
         }
+        // Ctrl+Alt alone starts selection before Ctrl-link handling can claim the press.
+        let select_text = self.config.mouse_capture
+            && mouse.modifiers
+                == (crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT);
         if self.config.mouse_capture
+            && !select_text
             && !self.replaying_url_click
             && self.overlay.is_none()
             && self.mode == ClientShellMode::Terminal
@@ -2383,9 +2388,6 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .cloned();
                 if let Some(hit) = pane_hit {
-                    // Alt alone starts a pane-local selection; its drag/release stays owned above.
-                    let select_text = self.config.mouse_capture
-                        && mouse.modifiers == crossterm::event::KeyModifiers::ALT;
                     if hit.mouse_reporting && !select_text && super::contains(hit.inner_rect, point)
                     {
                         self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);

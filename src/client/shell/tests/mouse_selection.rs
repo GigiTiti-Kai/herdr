@@ -1028,9 +1028,14 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
 }
 
 #[test]
-fn alt_drag_selects_only_the_starting_pane_and_preserves_copy_policy() {
+fn ctrl_alt_drag_selects_only_the_starting_pane_and_preserves_copy_policy() {
     for copy_on_select in [false, true] {
-        for release_modifiers in [KeyModifiers::ALT, KeyModifiers::empty()] {
+        for release_modifiers in [
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::empty(),
+        ] {
             let mut state =
                 ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
             state.config.copy_on_select = copy_on_select;
@@ -1038,6 +1043,8 @@ fn alt_drag_selects_only_the_starting_pane_and_preserves_copy_policy() {
             let mut panes = surface();
             let buffer = Buffer::with_lines(["one! next", "two! side"]);
             panes.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+            panes.frame.hyperlinks.push("https://example.test".into());
+            panes.frame.cells[0].hyperlink = Some(0);
             panes.panes[0].mouse_reporting = true;
             let mut neighbor = panes.panes[0].clone();
             neighbor.pane_id = "pane_2".into();
@@ -1051,13 +1058,16 @@ fn alt_drag_selects_only_the_starting_pane_and_preserves_copy_policy() {
             let neighbor = state.hits.panes[1].clone();
             let pressed = state.handle_input_bytes(
                 format!(
-                    "\x1b[<8;{};{}M",
+                    "\x1b[<24;{};{}M",
                     pane.inner_rect.x + 1,
                     pane.inner_rect.y + 1
                 )
                 .as_bytes(),
             );
             assert!(pressed.requests.is_empty());
+            assert!(!pressed.actions.iter().any(|action| matches!(action,
+                ClientShellAction::Endpoint { request, .. }
+                    if matches!(request.method, crate::api::schema::Method::PaneLinkActivate(_)))));
             assert!(state.pane_mouse_gesture.is_none());
             assert_eq!(state.selection.as_ref().unwrap().pane_id, "pane_1");
 
@@ -1112,11 +1122,13 @@ fn alt_drag_selects_only_the_starting_pane_and_preserves_copy_policy() {
 }
 
 #[test]
-fn alt_selection_does_not_change_app_gestures_wheel_or_capture_off() {
+fn ctrl_alt_selection_does_not_change_app_gestures_wheel_or_capture_off() {
     for (capture, modifiers) in [
         (true, KeyModifiers::empty()),
+        (true, KeyModifiers::ALT),
         (true, KeyModifiers::ALT | KeyModifiers::SHIFT),
         (false, KeyModifiers::ALT),
+        (false, KeyModifiers::CONTROL | KeyModifiers::ALT),
     ] {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
         state.config.mouse_capture = capture;
@@ -1147,12 +1159,12 @@ fn alt_selection_does_not_change_app_gestures_wheel_or_capture_off() {
                             if Some(*sent) == crate::protocol::ClientMouseKind::from_crossterm(kind)
                                 && *sent_modifiers == modifiers.bits())));
         }
-        // Alt-wheel alone must also remain an app event when capture is enabled.
+        // The selection chord must not claim wheel events.
         let wheel = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
             column: pane.inner_rect.x,
             row: pane.inner_rect.y,
-            modifiers: KeyModifiers::ALT,
+            modifiers: KeyModifiers::CONTROL | KeyModifiers::ALT,
         })]);
         assert!(matches!(
             &wheel.requests[..],

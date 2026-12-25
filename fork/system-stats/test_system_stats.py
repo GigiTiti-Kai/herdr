@@ -181,6 +181,24 @@ class ConfigureTomlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             system_stats.configure_toml_text(inline_under_sidebar)
 
+    def test_configure_apply_preserves_config_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real_dir = base / "dotfiles"
+            link_dir = base / "config"
+            real_dir.mkdir()
+            link_dir.mkdir()
+            real_path = real_dir / "config.toml"
+            link_path = link_dir / "config.toml"
+            real_path.write_text("[ui]\nsidebar_width = 28\n", encoding="utf-8")
+            link_path.symlink_to(real_path)
+
+            rc = system_stats.main(["configure", "--apply", "--config", str(link_path)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(link_path.is_symlink())
+            self.assertEqual(link_path.resolve(), real_path.resolve())
+            self.assertIn("footer_sub =", real_path.read_text(encoding="utf-8"))
+
 
 class MockUnixHerdrServer:
     """Minimal one-request-per-connection AF_UNIX mock matching Herdr's server."""

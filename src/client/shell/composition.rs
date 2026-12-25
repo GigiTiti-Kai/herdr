@@ -109,6 +109,7 @@ impl ClientShellState {
             render::render_footer_band(
                 &mut buffer,
                 layout.footer_bar,
+                layout.footer_sub_bar,
                 snapshot,
                 &self.config,
                 &self.endpoints,
@@ -151,7 +152,11 @@ impl ClientShellState {
                 0,
                 0,
                 cols,
-                rows.saturating_sub(layout.footer_bar.height + layout.footer_gap.height),
+                rows.saturating_sub(
+                    layout.footer_bar.height
+                        + layout.footer_sub_bar.height
+                        + layout.footer_gap.height,
+                ),
             ),
             self.mode,
             None,

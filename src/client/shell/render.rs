@@ -328,6 +328,7 @@ pub(super) fn render_shell(
     render_footer_band(
         buffer,
         layout.footer_bar,
+        layout.footer_sub_bar,
         snapshot,
         config,
         state.endpoints,
@@ -364,26 +365,40 @@ pub(super) fn render_footer_gap(buffer: &mut Buffer, area: Rect) {
     }
 }
 
-/// The bottom footer band, drawn on every frame that has a snapshot, including
-/// the unavailable one, so it does not blink out while the pane surface is rebuilt.
+/// The bottom footer band(s), drawn on every frame that has a snapshot, including
+/// the unavailable one, so they do not blink out while the pane surface is rebuilt.
 pub(super) fn render_footer_band(
     buffer: &mut Buffer,
-    area: Rect,
+    footer_bar: Rect,
+    footer_sub_bar: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     hits: &mut ShellHitMap,
 ) {
-    if area.height == 0 {
+    let want_primary = !footer_bar.is_empty();
+    let want_sub = !footer_sub_bar.is_empty();
+    if !want_primary && !want_sub {
         return;
     }
-    let footer = if endpoints.len() > 1 {
-        super::endpoint_agents::bar_footer_rows(endpoints, active_endpoint_id, config)
+    let (primary, sub) = if endpoints.len() > 1 {
+        super::endpoint_agents::bar_footer_bands(
+            endpoints,
+            active_endpoint_id,
+            config,
+            want_primary,
+            want_sub,
+        )
     } else {
-        super::agent_sidebar::bar_footer_rows(snapshot, config)
+        super::agent_sidebar::bar_footer_bands(snapshot, config, want_primary, want_sub)
     };
-    super::agent_sidebar::render_footer_bar(buffer, area, &footer, config, hits);
+    if want_primary {
+        super::agent_sidebar::render_footer_bar(buffer, footer_bar, &primary, config, hits);
+    }
+    if want_sub {
+        super::agent_sidebar::render_footer_sub_bar(buffer, footer_sub_bar, &sub, config, hits);
+    }
 }
 
 pub(super) fn put_right_text(buffer: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {

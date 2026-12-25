@@ -3271,3 +3271,252 @@ fn snapshot_forgets_saved_agent_folds_of_missing_spaces_only_when_safe() {
     assert_eq!(saved.collapsed_groups, ["group_gone".to_owned()]);
     let _ = std::fs::remove_file(path);
 }
+
+fn two_band_footer_shell(
+    primary_action: Option<&str>,
+    sub_action: Option<&str>,
+    gap: u16,
+) -> ClientShellState {
+    let mut state = footer_shell_with(|config| {
+        let custom = |name: &str| crate::config::AgentSidebarToken::Custom(name.into());
+        let agents = &mut config.ui.sidebar.agents;
+        agents.footer = vec![
+            vec![custom("title")],
+            vec![custom("gap")],
+            vec![custom("x"), custom("reset")],
+        ];
+        agents.footer_position = crate::config::AgentFooterPositionConfig::Bottom;
+        agents.footer_plugin_action = primary_action.map(str::to_owned);
+        agents.footer_bar_gap = gap;
+        agents.footer_sub = vec![
+            vec![custom("sys_title")],
+            vec![custom("gap")],
+            vec![custom("sys_cpu_lbl"), custom("sys_cpu")],
+        ];
+        agents.footer_sub_plugin_action = sub_action.map(str::to_owned);
+    });
+    let mut snap = state.snapshot.as_ref().expect("snapshot").clone();
+    snap.workspaces[0].tokens = vec![
+        ("sys_title".into(), "stats".into()),
+        ("sys_cpu_lbl".into(), "CPU".into()),
+        ("sys_cpu".into(), "▰▱▱▱▱▱  8%".into()),
+    ];
+    snap.revision += 1;
+    let mut surf = surface();
+    surf.projection_revision = snap.revision;
+    state.set_snapshot(snap);
+    state.set_pane_surface(surf);
+    state
+}
+
+#[test]
+fn bottom_footer_and_footer_sub_draw_two_line_band_with_gap() {
+    let mut state = two_band_footer_shell(None, None, 1);
+    let frame = state.compose(106, 30).expect("two-band frame");
+    let layout = state.layout(106, 30);
+
+    assert_eq!(
+        layout.footer_gap,
+        Rect::new(layout.footer_bar.x, 27, layout.footer_bar.width, 1)
+    );
+    assert_eq!(
+        layout.footer_bar,
+        Rect::new(layout.footer_bar.x, 28, layout.footer_bar.width, 1)
+    );
+    assert_eq!(
+        layout.footer_sub_bar,
+        Rect::new(layout.footer_bar.x, 29, layout.footer_bar.width, 1)
+    );
+    assert_eq!(
+        sidebar_line(&frame, layout.footer_bar, 28),
+        "quota │ X1 2d2h"
+    );
+    assert_eq!(
+        sidebar_line(&frame, layout.footer_sub_bar, 29),
+        "stats │ CPU ▰▱▱▱▱▱  8%"
+    );
+    assert_eq!(sidebar_line(&frame, layout.footer_gap, 27), "");
+
+    let sidebar = layout.sidebar;
+    assert!(
+        (0..30).all(|y| {
+            let line = sidebar_line(&frame, sidebar, y);
+            !line.contains("quota") && !line.contains("stats")
+        }),
+        "Agent panel draws neither bottom band"
+    );
+    assert_eq!(
+        state.hits.agent_body.bottom(),
+        state.hits.sidebar_toggle.bottom(),
+        "Agent list keeps all panel rows"
+    );
+
+    state.sidebar_collapsed = true;
+    let collapsed = state.compose(106, 30).expect("collapsed two-band frame");
+    let layout = state.layout(106, 30);
+    assert!(layout.footer_bar.x > 0);
+    assert_eq!(
+        sidebar_line(&collapsed, layout.footer_bar, 28),
+        "quota │ X1 2d2h"
+    );
+    assert_eq!(
+        sidebar_line(&collapsed, layout.footer_sub_bar, 29),
+        "stats │ CPU ▰▱▱▱▱▱  8%"
+    );
+}
+
+#[test]
+fn footer_sub_draws_alone_at_bottom_while_primary_footer_stays_in_sidebar() {
+    let mut state = two_band_footer_shell(
+        Some("herdr-agent-quota.refresh"),
+        Some("herdr-system-stats.refresh"),
+        0,
+    );
+    state.config.agents.footer_position = crate::config::AgentFooterPositionConfig::Sidebar;
+    let frame = state.compose(106, 30).expect("split footer frame");
+    let layout = state.layout(106, 30);
+
+    assert!(layout.footer_bar.is_empty());
+    assert_eq!(layout.footer_sub_bar.y, 29);
+    assert_eq!(layout.footer_sub_bar.height, 1);
+    assert_eq!(
+        sidebar_line(&frame, layout.footer_sub_bar, 29),
+        "stats │ CPU ▰▱▱▱▱▱  8%"
+    );
+
+    let sidebar = layout.sidebar;
+    assert!(
+        (0..30).any(|y| sidebar_line(&frame, sidebar, y).contains("quota")),
+        "primary footer stays pinned inside the Agent panel"
+    );
+    assert!(
+        (0..30).all(|y| !sidebar_line(&frame, sidebar, y).contains("stats")),
+        "footer_sub never renders inside the Agent panel"
+    );
+    assert_eq!(state.hits.agent_footer.x, sidebar.x);
+    assert!(!state.hits.agent_footer.is_empty());
+    assert_eq!(state.hits.agent_footer_sub, layout.footer_sub_bar);
+}
+
+#[test]
+fn footer_sub_falls_back_to_workspace_metadata_tokens_when_no_agent_reports_them() {
+    let mut state = two_band_footer_shell(None, None, 0);
+    let mut snap = state.snapshot.as_ref().expect("snapshot").clone();
+    snap.agents.clear();
+    snap.workspaces[0].tokens = vec![
+        ("sys_title".into(), "stats".into()),
+        ("sys_cpu_lbl".into(), "CPU".into()),
+        ("sys_cpu".into(), "▰▰▰▱▱▱ 50%".into()),
+    ];
+    snap.revision += 1;
+    let mut surf = surface();
+    surf.projection_revision = snap.revision;
+    state.set_snapshot(snap);
+    state.set_pane_surface(surf);
+
+    let frame = state.compose(106, 30).expect("workspace fallback frame");
+    let sub = state.layout(106, 30).footer_sub_bar;
+    assert_eq!(sidebar_line(&frame, sub, sub.y), "stats │ CPU ▰▰▰▱▱▱ 50%");
+}
+
+#[test]
+fn footer_bar_and_footer_sub_bar_click_and_flash_independently() {
+    let is_reversed = |frame: &FrameData, bar: Rect| {
+        (bar.x..bar.right()).all(|x| {
+            frame.cells[bar.y as usize * frame.width as usize + x as usize].modifier
+                & Modifier::REVERSED.bits()
+                != 0
+        })
+    };
+    let is_unreversed = |frame: &FrameData, bar: Rect| {
+        (bar.x..bar.right()).all(|x| {
+            frame.cells[bar.y as usize * frame.width as usize + x as usize].modifier
+                & Modifier::REVERSED.bits()
+                == 0
+        })
+    };
+
+    let mut state = two_band_footer_shell(
+        Some("herdr-agent-quota.refresh"),
+        Some("herdr-system-stats.refresh"),
+        1,
+    );
+    state.compose(106, 30).expect("initial two-band frame");
+    let layout = state.layout(106, 30);
+    assert_eq!(state.hits.agent_footer, layout.footer_bar);
+    assert_eq!(state.hits.agent_footer_sub, layout.footer_sub_bar);
+
+    // Click footer_sub_bar -> invokes footer_sub_plugin_action and flashes ONLY footer_sub_bar.
+    let sub_click = left_click(
+        &mut state,
+        layout.footer_sub_bar.x + 2,
+        layout.footer_sub_bar.y,
+    );
+    let [ClientShellAction::Endpoint { request, .. }] = &sub_click.actions[..] else {
+        panic!("expected one endpoint request, got {:?}", sub_click.actions);
+    };
+    let crate::api::schema::Method::PluginActionInvoke(params) = &request.method else {
+        panic!("expected plugin.action.invoke");
+    };
+    assert_eq!(params.action_id, "herdr-system-stats.refresh");
+    assert!(state.agent_footer_flash_until.is_none());
+    let sub_deadline = state
+        .agent_footer_sub_flash_until
+        .expect("sub-footer flash deadline");
+
+    let sub_flash_frame = state.compose(106, 30).expect("sub flash frame");
+    assert!(is_reversed(&sub_flash_frame, layout.footer_sub_bar));
+    assert!(is_unreversed(&sub_flash_frame, layout.footer_bar));
+
+    // Expire sub-footer flash, then click footer_bar -> flashes ONLY footer_bar.
+    assert!(state.tick_agent_footer_flash(sub_deadline));
+    assert!(state.agent_footer_sub_flash_until.is_none());
+
+    let bar_click = left_click(&mut state, layout.footer_bar.x + 2, layout.footer_bar.y);
+    let [ClientShellAction::Endpoint { request, .. }] = &bar_click.actions[..] else {
+        panic!("expected one endpoint request, got {:?}", bar_click.actions);
+    };
+    let crate::api::schema::Method::PluginActionInvoke(params) = &request.method else {
+        panic!("expected plugin.action.invoke");
+    };
+    assert_eq!(params.action_id, "herdr-agent-quota.refresh");
+    assert!(state.agent_footer_flash_until.is_some());
+    assert!(state.agent_footer_sub_flash_until.is_none());
+
+    let bar_flash_frame = state.compose(106, 30).expect("primary flash frame");
+    assert!(is_reversed(&bar_flash_frame, layout.footer_bar));
+    assert!(is_unreversed(&bar_flash_frame, layout.footer_sub_bar));
+}
+
+#[test]
+fn bottom_footer_and_footer_sub_survive_unavailable_frame_with_resize_mode() {
+    let mut state = two_band_footer_shell(
+        Some("herdr-agent-quota.refresh"),
+        Some("herdr-system-stats.refresh"),
+        1,
+    );
+    state.pane_surface = None;
+    state.mode = ClientShellMode::Resize;
+
+    let frame = state.compose(106, 30).expect("unavailable resize frame");
+    let layout = state.layout(106, 30);
+    assert_eq!(layout.footer_gap.y, 27);
+    assert_eq!(layout.footer_bar.y, 28);
+    assert_eq!(layout.footer_sub_bar.y, 29);
+
+    assert_eq!(
+        sidebar_line(&frame, layout.footer_bar, 28),
+        "quota │ X1 2d2h"
+    );
+    assert_eq!(
+        sidebar_line(&frame, layout.footer_sub_bar, 29),
+        "stats │ CPU ▰▱▱▱▱▱  8%"
+    );
+    assert_eq!(sidebar_line(&frame, layout.footer_gap, 27), "");
+    assert!(
+        sidebar_line(&frame, Rect::new(0, 0, 106, 30), 26).contains("RESIZE"),
+        "mode bar sits above footer_gap, footer_bar, and footer_sub_bar"
+    );
+    assert_eq!(state.hits.agent_footer, layout.footer_bar);
+    assert_eq!(state.hits.agent_footer_sub, layout.footer_sub_bar);
+}

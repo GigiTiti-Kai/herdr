@@ -2176,6 +2176,26 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if super::contains(self.hits.agent_footer_sub, point) {
+                    if let Some(action_id) = self.config.agents.footer_sub_click_action() {
+                        let method = crate::api::schema::Method::PluginActionInvoke(
+                            crate::api::schema::PluginActionInvokeParams {
+                                action_id: action_id.to_owned(),
+                                plugin_id: None,
+                                context: None,
+                            },
+                        );
+                        if self.push_endpoint_method_with_kind(
+                            method,
+                            PendingEndpointKind::Generic,
+                            outcome,
+                        ) {
+                            self.flash_agent_footer_sub(std::time::Instant::now());
+                            outcome.repaint = true;
+                        }
+                    }
+                    return;
+                }
                 let group_toggle = self.hits.workspaces.iter().find_map(|hit| {
                     let (rect, key) = hit.group_toggle.as_ref()?;
                     super::contains(*rect, point).then(|| (hit.endpoint_id.clone(), key.clone()))

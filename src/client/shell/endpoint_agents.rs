@@ -160,17 +160,17 @@ struct EndpointAgentRow {
     agent: super::agent_sidebar::AgentRow,
 }
 
-fn footer_from_rows(
+fn resolve_footer_rows<'a>(
+    configured: &[Vec<crate::config::AgentSidebarToken>],
     endpoints: &[ClientShellEndpoint],
-    config: &ClientShellConfig,
-    rows: &[EndpointAgentRow],
+    candidates: impl IntoIterator<Item = &'a [Vec<crate::ui::ResolvedToken>]>,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
+    if configured.is_empty() {
+        return Vec::new();
+    }
     crate::ui::sidebar_agent_footer_rows(
-        &config.agents.footer,
-        // Stale endpoints hold frozen values that would look live in the footer.
-        rows.iter()
-            .filter(|row| !row.stale)
-            .map(|row| row.agent.footer.as_slice()),
+        configured,
+        candidates,
         super::aggregate_navigation::cached_endpoint_snapshots(endpoints)
             .filter(|endpoint| !endpoint.stale())
             .flat_map(|endpoint| &endpoint.snapshot.workspaces)
@@ -178,14 +178,50 @@ fn footer_from_rows(
     )
 }
 
-/// The footer for the bottom band, picked the way the expanded list picks it.
-pub(super) fn bar_footer_rows(
+fn footer_from_rows(
+    endpoints: &[ClientShellEndpoint],
+    config: &ClientShellConfig,
+    rows: &[EndpointAgentRow],
+) -> Vec<Vec<crate::ui::ResolvedToken>> {
+    // Stale endpoints hold frozen values that would look live in the footer.
+    resolve_footer_rows(
+        &config.agents.footer,
+        endpoints,
+        rows.iter()
+            .filter(|row| !row.stale)
+            .map(|row| row.agent.footer.as_slice()),
+    )
+}
+
+/// The primary and secondary bottom bands, picked the way the expanded list picks them.
+pub(super) fn bar_footer_bands(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
-) -> Vec<Vec<crate::ui::ResolvedToken>> {
+    want_primary: bool,
+    want_sub: bool,
+) -> super::agent_sidebar::FooterBands {
+    if !want_primary && !want_sub {
+        return (Vec::new(), Vec::new());
+    }
     let rows = agent_rows(endpoints, active_endpoint_id, config, &[], None);
-    footer_from_rows(endpoints, config, &rows)
+    let primary = if want_primary {
+        footer_from_rows(endpoints, config, &rows)
+    } else {
+        Vec::new()
+    };
+    let sub = if want_sub {
+        resolve_footer_rows(
+            &config.agents.footer_sub,
+            endpoints,
+            rows.iter()
+                .filter(|row| !row.stale)
+                .map(|row| row.agent.footer_sub.as_slice()),
+        )
+    } else {
+        Vec::new()
+    };
+    (primary, sub)
 }
 
 fn agent_rows(

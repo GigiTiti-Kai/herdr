@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import tempfile
 import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import system_stats
 
@@ -140,6 +142,44 @@ class ConfigureTomlTests(unittest.TestCase):
             parsed["ui"]["sidebar"]["agents"]["footer_sub_plugin_action"],
             "herdr-system-stats.refresh",
         )
+
+    def test_handles_spaced_header_dotted_multiline_arrays_and_quoted_keys(
+        self,
+    ) -> None:
+        original = (
+            "[ ui . sidebar . agents ]\n"
+            "rows_by_agent.claude = [\n"
+            '  ["$title"]\n'
+            "]\n"
+            '"footer_sub" = [\n'
+            '  ["$old"]\n'
+            "]\n"
+            "'footer_sub_plugin_action' = \"old.refresh\"\n\n"
+            "[ui.sidebar.spaces]\n"
+            'rows = [["workspace"]]\n'
+        )
+        updated = system_stats.configure_toml_text(original)
+        self.assertNotIn("$old", updated)
+        self.assertNotIn("old.refresh", updated)
+        parsed = tomllib.loads(updated)
+        agents = parsed["ui"]["sidebar"]["agents"]
+        self.assertEqual(agents["rows_by_agent"]["claude"], [["$title"]])
+        self.assertEqual(len(agents["footer_sub"]), 5)
+        self.assertEqual(
+            agents["footer_sub_plugin_action"], "herdr-system-stats.refresh"
+        )
+        self.assertEqual(parsed["ui"]["sidebar"]["spaces"]["rows"], [["workspace"]])
+
+    def test_rejects_dotted_agents_definition_without_explicit_table_header(
+        self,
+    ) -> None:
+        dotted_under_ui = '[ui]\nsidebar.agents.row_gap = 1\n'
+        with self.assertRaises(ValueError):
+            system_stats.configure_toml_text(dotted_under_ui)
+
+        inline_under_sidebar = '[ui.sidebar]\nagents = { row_gap = 1 }\n'
+        with self.assertRaises(ValueError):
+            system_stats.configure_toml_text(inline_under_sidebar)
 
 
 class MockUnixHerdrServer:
@@ -295,6 +335,145 @@ class SocketPublisherTests(unittest.TestCase):
                 )
             finally:
                 server.close()
+
+    def test_fresh_process_cleans_up_earlier_limit_rejected_workspace_and_resets_dedupe_after_outage(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "herdr.sock"
+            server = MockUnixHerdrServer(sock_path)
+            server.limit_workspaces.add("ws_1")
+            try:
+                # Fresh publisher (like `once --force` or first `watch` tick): ws_1 rejects with
+                # metadata_token_limit, ws_2 accepts, AND ws_1 immediately receives the 12-key
+                # None cleanup patch so stale partial sys_* tokens on ws_1 cannot shadow ws_2!
+                fresh_pub = system_stats.MetadataPublisher(sock_path)
+                tokens = system_stats.build_tokens(
+                    cpu_pct=25,
+                    mem=(50, "8.0/16.0G"),
+                    gpu=(10, "1.0/8.0G"),
+                    c_drive=(60, "300/500G"),
+                )
+                self.assertTrue(fresh_pub.publish(tokens, force=True))
+                reports = [
+                    r for r in server.requests if r["method"] == "workspace.report_metadata"
+                ]
+                self.assertEqual(
+                    [r["params"]["workspace_id"] for r in reports],
+                    ["ws_1", "ws_2", "ws_1"],
+                )
+                self.assertTrue(
+                    all(v is None for v in reports[2]["params"]["tokens"].values())
+                )
+
+                # Simulate transient socket outage during watch_publish_tick, followed by recovery
+                # with identical token values: dedupe state must reset so tokens are republished!
+                dead_sock = Path(tmp) / "missing.sock"
+                fresh_pub.socket_path = dead_sock
+                failures = system_stats.watch_publish_tick(fresh_pub, tokens, 0)
+                self.assertEqual(failures, 1)
+                self.assertIsNone(fresh_pub.last_tokens)
+                self.assertIsNone(fresh_pub.last_workspace_id)
+
+                server.limit_workspaces.clear()
+                server.requests.clear()
+                fresh_pub.socket_path = sock_path
+                failures = system_stats.watch_publish_tick(fresh_pub, tokens, failures)
+                self.assertEqual(failures, 0)
+                reports = [
+                    r for r in server.requests if r["method"] == "workspace.report_metadata"
+                ]
+                self.assertEqual(len(reports), 1)
+                self.assertEqual(reports[0]["params"]["workspace_id"], "ws_1")
+            finally:
+                server.close()
+
+
+class SocketIsolationAndConfigDirTests(unittest.TestCase):
+    def test_per_socket_locks_session_env_protection_dead_socket_fallback_and_plugin_config_dir(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state_dir = base / "state"
+            cfg_root = base / "xdg_cfg"
+            default_sock = cfg_root / "herdr" / "herdr.sock"
+            live_sock = base / "live.sock"
+            other_sock = base / "other.sock"
+            live_sock.touch()
+            other_sock.touch()
+
+            # Per-socket locks use distinct paths and do not block each other.
+            lock_a = system_stats.lock_path_for_socket(state_dir, live_sock)
+            lock_b = system_stats.lock_path_for_socket(state_dir, other_sock)
+            self.assertNotEqual(lock_a, lock_b)
+            handle_a = system_stats.try_acquire_watch_lock(lock_a)
+            self.assertIsNotNone(handle_a)
+            try:
+                self.assertTrue(system_stats.watcher_is_running(lock_a))
+                self.assertFalse(system_stats.watcher_is_running(lock_b))
+            finally:
+                assert handle_a is not None
+                handle_a.close()
+
+            # Default session saves env.json; named HERDR_SESSION does NOT clobber it.
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HERDR_SOCKET_PATH": str(live_sock),
+                    "HERDR_SESSION": "",
+                    "XDG_CONFIG_HOME": str(cfg_root),
+                },
+                clear=False,
+            ):
+                system_stats.save_socket_env(state_dir)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HERDR_SOCKET_PATH": str(other_sock),
+                    "HERDR_SESSION": "throwaway-repro",
+                    "XDG_CONFIG_HOME": str(cfg_root),
+                },
+                clear=False,
+            ):
+                system_stats.save_socket_env(state_dir)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HERDR_SOCKET_PATH": "",
+                    "HERDR_PLUGIN_CONFIG_DIR": "",
+                    "XDG_CONFIG_HOME": str(cfg_root),
+                },
+                clear=False,
+            ):
+                self.assertEqual(
+                    system_stats.resolve_socket_path(state_dir), live_sock
+                )
+                # Once saved socket file disappears, falls back to default herdr.sock.
+                live_sock.unlink()
+                self.assertEqual(
+                    system_stats.resolve_socket_path(state_dir), default_sock
+                )
+
+            # HERDR_PLUGIN_CONFIG_DIR under ~/.config/herdr-dev/plugins/config/<id>
+            # resolves default_config_dir() to ~/.config/herdr-dev!
+            dev_cfg_dir = cfg_root / "herdr-dev"
+            plugin_cfg_dir = dev_cfg_dir / "plugins" / "config" / "herdr-system-stats"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HERDR_CONFIG_PATH": "",
+                    "HERDR_PLUGIN_CONFIG_DIR": str(plugin_cfg_dir),
+                    "XDG_CONFIG_HOME": str(cfg_root),
+                },
+                clear=False,
+            ):
+                self.assertEqual(system_stats.default_config_dir(), dev_cfg_dir)
+                self.assertEqual(
+                    system_stats.default_config_path(), dev_cfg_dir / "config.toml"
+                )
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +91,15 @@ def default_state_dir() -> Path:
 
 
 def default_config_dir() -> Path:
+    plugin_cfg = os.environ.get("HERDR_PLUGIN_CONFIG_DIR", "").strip()
+    if plugin_cfg:
+        p = Path(plugin_cfg)
+        if (
+            len(p.parents) >= 3
+            and p.parent.name == "config"
+            and p.parent.parent.name == "plugins"
+        ):
+            return p.parents[2]
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "herdr"
@@ -119,6 +130,8 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 
 def save_socket_env(state_dir: Path | None = None) -> None:
+    if os.environ.get("HERDR_SESSION", "").strip():
+        return
     sock = os.environ.get("HERDR_SOCKET_PATH", "").strip()
     if not sock:
         return
@@ -139,10 +152,18 @@ def resolve_socket_path(state_dir: Path | None = None) -> Path:
         data = json.loads(env_file.read_text(encoding="utf-8"))
         saved = data.get("socket_path")
         if isinstance(saved, str) and saved.strip():
-            return Path(saved.strip())
+            candidate = Path(saved.strip())
+            if candidate.exists():
+                return candidate
     except (OSError, ValueError, TypeError):
         pass
     return default_config_dir() / "herdr.sock"
+
+
+def lock_path_for_socket(state_dir: Path, socket_path: Path) -> Path:
+    canonical = str(socket_path.resolve(strict=False)).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()[:16]
+    return state_dir / f"watch-{digest}.lock"
 
 
 def format_bar(pct: int) -> str:
@@ -357,10 +378,27 @@ class GpuStreamReader:
         except OSError:
             pass
         finally:
-            try:
-                proc.wait(timeout=0.2)
-            except subprocess.SubprocessError:
-                pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=0.2)
+                except (OSError, subprocess.SubprocessError):
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=0.2)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+            else:
+                try:
+                    proc.wait(timeout=0.2)
+                except (OSError, subprocess.SubprocessError):
+                    pass
             with self._lock:
                 if self._proc is proc:
                     self._proc = None
@@ -391,9 +429,9 @@ class GpuStreamReader:
                 try:
                     proc.kill()
                     proc.wait(timeout=0.5)
-                except OSError:
+                except (OSError, subprocess.SubprocessError):
                     pass
-            except OSError:
+            except (OSError, subprocess.SubprocessError):
                 pass
 
 
@@ -532,6 +570,13 @@ class MetadataPublisher:
         self.last_workspace_id: str | None = None
         self.last_tokens: dict[str, str | None] | None = None
         self._limit_rejected: dict[str, int] = {}
+        self._cleaned_workspaces: set[str] = set()
+
+    def reset_dedupe(self) -> None:
+        self.last_workspace_id = None
+        self.last_tokens = None
+        self._limit_rejected.clear()
+        self._cleaned_workspaces.clear()
 
     def publish(self, tokens: dict[str, str | None], force: bool = False) -> bool:
         if len(tokens) > 16:
@@ -577,6 +622,7 @@ class MetadataPublisher:
         ):
             return False
 
+        limit_skipped: list[str] = []
         chosen_id: str | None = None
         for ws_id in candidates:
             if (
@@ -602,6 +648,7 @@ class MetadataPublisher:
             code = err.get("code") if isinstance(err, dict) else None
             if code == "metadata_token_limit":
                 self._limit_rejected[ws_id] = self.LIMIT_RETRY_TICKS
+                limit_skipped.append(ws_id)
                 continue
             if code == "workspace_not_found":
                 continue
@@ -611,29 +658,49 @@ class MetadataPublisher:
         if chosen_id is None:
             return False
 
+        self._cleaned_workspaces.discard(chosen_id)
+        chosen_idx = workspace_ids.index(chosen_id)
+        earlier_skipped = [
+            ws_id
+            for ws_id in workspace_ids[:chosen_idx]
+            if ws_id in self._limit_rejected or ws_id in limit_skipped
+        ]
         prev_id = self.last_workspace_id
-        if prev_id is not None and prev_id != chosen_id:
-            cleanup = {key: None for key in ALL_TOKEN_KEYS}
-            try:
-                rpc_call(
-                    self.socket_path,
-                    "sys:cleanup",
-                    "workspace.report_metadata",
-                    {
-                        "workspace_id": prev_id,
-                        "source": METADATA_SOURCE,
-                        "tokens": cleanup,
-                    },
-                )
-            except SocketRpcError:
-                pass
+        cleanup_set = (
+            (set(limit_skipped) | set(earlier_skipped) | ({prev_id} if prev_id else set()))
+            - {chosen_id}
+            - self._cleaned_workspaces
+        )
+        if cleanup_set:
+            ordered_cleanup = [ws_id for ws_id in workspace_ids if ws_id in cleanup_set]
+            if prev_id and prev_id in cleanup_set and prev_id not in ordered_cleanup:
+                ordered_cleanup.append(prev_id)
+            cleanup_patch = {key: None for key in ALL_TOKEN_KEYS}
+            for clean_id in ordered_cleanup:
+                try:
+                    clean_resp = rpc_call(
+                        self.socket_path,
+                        "sys:cleanup",
+                        "workspace.report_metadata",
+                        {
+                            "workspace_id": clean_id,
+                            "source": METADATA_SOURCE,
+                            "tokens": cleanup_patch,
+                        },
+                    )
+                except SocketRpcError:
+                    continue
+                err = clean_resp.get("error")
+                code = err.get("code") if isinstance(err, dict) else None
+                if "error" not in clean_resp or code == "workspace_not_found":
+                    self._cleaned_workspaces.add(clean_id)
 
         self.last_workspace_id = chosen_id
         self.last_tokens = dict(tokens)
         return True
 
 
-_ASSIGN_RE = re.compile(r"^(\s*)([A-Za-z0-9_-]+)\s*=(.*)$")
+_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _strip_toml_comment(line: str) -> str:
@@ -663,10 +730,113 @@ def _strip_toml_comment(line: str) -> str:
     return line
 
 
-def _is_toml_table_header(line: str) -> str | None:
+def _find_unquoted_equals(line: str) -> int | None:
+    in_basic = False
+    in_literal = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_basic:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+            continue
+        if in_literal:
+            if ch == "'":
+                in_literal = False
+            continue
+        if ch == '"':
+            in_basic = True
+        elif ch == "'":
+            in_literal = True
+        elif ch == "#":
+            return None
+        elif ch == "=":
+            return idx
+    return None
+
+
+def _split_toml_key_path(raw: str) -> tuple[str, ...] | None:
+    text = raw.strip()
+    if not text:
+        return None
+    parts: list[str] = []
+    buf: list[str] = []
+    in_basic = False
+    in_literal = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if in_basic:
+            buf.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+            continue
+        if in_literal:
+            buf.append(ch)
+            if ch == "'":
+                in_literal = False
+            continue
+        if ch == '"':
+            in_basic = True
+            buf.append(ch)
+        elif ch == "'":
+            in_literal = True
+            buf.append(ch)
+        elif ch == ".":
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    if in_basic or in_literal:
+        return None
+    parts.append("".join(buf).strip())
+
+    normalized: list[str] = []
+    for seg in parts:
+        if not seg:
+            return None
+        if _BARE_KEY_RE.fullmatch(seg):
+            normalized.append(seg)
+        elif (seg.startswith('"') and seg.endswith('"')) or (
+            seg.startswith("'") and seg.endswith("'")
+        ):
+            try:
+                parsed = tomllib.loads(f"{seg} = 1\n")
+            except tomllib.TOMLDecodeError:
+                return None
+            if len(parsed) != 1:
+                return None
+            normalized.append(next(iter(parsed.keys())))
+        else:
+            return None
+    return tuple(normalized)
+
+
+def _parse_toml_table_header(line: str) -> tuple[bool, tuple[str, ...]] | None:
     stripped = _strip_toml_comment(line).strip()
-    if len(stripped) >= 3 and stripped.startswith("[") and stripped.endswith("]"):
-        return stripped
+    if len(stripped) >= 5 and stripped.startswith("[[") and stripped.endswith("]]"):
+        inner = stripped[2:-2]
+        path = _split_toml_key_path(inner)
+        return (True, path) if path is not None else None
+    if (
+        len(stripped) >= 3
+        and stripped.startswith("[")
+        and stripped.endswith("]")
+        and not stripped.startswith("[[")
+        and not stripped.endswith("]]")
+    ):
+        inner = stripped[1:-1]
+        path = _split_toml_key_path(inner)
+        return (False, path) if path is not None else None
     return None
 
 
@@ -675,11 +845,12 @@ def _consume_toml_statement(lines: list[str], start: int, limit: int) -> tuple[s
     stripped = line.strip()
     if not stripped or stripped.startswith("#"):
         return None, start + 1
-    match = _ASSIGN_RE.match(line)
-    if not match:
+    eq_idx = _find_unquoted_equals(line)
+    if eq_idx is None:
         return None, start + 1
-    key = match.group(2)
-    rhs_offset = line.index("=") + 1
+    key_path = _split_toml_key_path(line[:eq_idx])
+    key = key_path[0] if key_path is not None and len(key_path) == 1 else None
+    rhs_offset = eq_idx + 1
 
     depth = 0
     in_basic = False
@@ -760,34 +931,58 @@ def _consume_toml_statement(lines: list[str], start: int, limit: int) -> tuple[s
 
 
 def configure_toml_text(existing: str) -> str:
+    existing_data = tomllib.loads(existing) if existing.strip() else {}
     lines = existing.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
         lines[-1] = lines[-1] + "\n"
 
+    target_path = ("ui", "sidebar", "agents")
     section_start: int | None = None
     section_end = len(lines)
     first_subtable: int | None = None
+    subtable_top_keys: set[str] = set()
 
     idx = 0
     while idx < len(lines):
-        header = _is_toml_table_header(lines[idx])
+        header = _parse_toml_table_header(lines[idx])
         if header is not None:
-            if header == "[ui.sidebar.agents]":
+            is_array, path = header
+            if not is_array and path == target_path and section_start is None:
                 section_start = idx
                 idx += 1
                 while idx < len(lines):
-                    if _is_toml_table_header(lines[idx]) is not None:
-                        section_end = idx
+                    next_header = _parse_toml_table_header(lines[idx])
+                    if next_header is not None:
+                        if section_end == len(lines):
+                            section_end = idx
                         break
                     _, idx = _consume_toml_statement(lines, idx, len(lines))
-                break
-            if first_subtable is None and header.startswith("[ui.sidebar.agents."):
-                first_subtable = idx
+                continue
+            if len(path) > 3 and path[:3] == target_path:
+                if first_subtable is None:
+                    first_subtable = idx
+                subtable_top_keys.add(path[3])
             idx += 1
         else:
             _, idx = _consume_toml_statement(lines, idx, len(lines))
 
     if section_start is None:
+        ui_val = existing_data.get("ui")
+        if ui_val is not None and not isinstance(ui_val, dict):
+            raise ValueError("ui is not a TOML table in config.toml")
+        sidebar_val = ui_val.get("sidebar") if isinstance(ui_val, dict) else None
+        if sidebar_val is not None and not isinstance(sidebar_val, dict):
+            raise ValueError("ui.sidebar is not a TOML table in config.toml")
+        if isinstance(sidebar_val, dict) and "agents" in sidebar_val:
+            agents_val = sidebar_val["agents"]
+            if not isinstance(agents_val, dict):
+                raise ValueError("ui.sidebar.agents is not a TOML table in config.toml")
+            if not agents_val or any(key not in subtable_top_keys for key in agents_val):
+                raise ValueError(
+                    "ui.sidebar.agents is already defined via dotted keys or inline table; "
+                    "use an explicit [ui.sidebar.agents] table section"
+                )
+
         block = [
             "[ui.sidebar.agents]\n",
             f"{FOOTER_SUB_LINE}\n",
@@ -838,12 +1033,7 @@ def configure_toml_text(existing: str) -> str:
             lines[: section_start + 1] + body + lines[section_end:]
         )
 
-    try:
-        import tomllib
-
-        tomllib.loads(updated)
-    except ImportError:
-        pass
+    tomllib.loads(updated)
     return updated
 
 
@@ -872,17 +1062,24 @@ def watcher_is_running(lock_path: Path) -> bool:
 def cmd_startup(_args: argparse.Namespace) -> int:
     state_dir = default_state_dir()
     save_socket_env(state_dir)
+    sock_path = resolve_socket_path(state_dir)
     tokens, _ = sample_once(cpu_delta_secs=0.12)
-    publisher = MetadataPublisher(resolve_socket_path(state_dir))
+    publisher = MetadataPublisher(sock_path)
     try:
         publisher.publish(tokens, force=True)
     except SocketRpcError:
         pass
 
-    lock_path = state_dir / "watch.lock"
+    lock_path = lock_path_for_socket(state_dir, sock_path)
     if not watcher_is_running(lock_path):
         subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "watch"],
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "watch",
+                "--socket",
+                str(sock_path),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -905,10 +1102,25 @@ def cmd_once(args: argparse.Namespace) -> int:
     return 0
 
 
+def watch_publish_tick(
+    publisher: MetadataPublisher,
+    tokens: dict[str, str | None],
+    consecutive_failures: int,
+) -> int:
+    try:
+        publisher.publish(tokens, force=False)
+        return 0
+    except SocketRpcError:
+        publisher.reset_dedupe()
+        return consecutive_failures + 1
+
+
 def cmd_watch(args: argparse.Namespace) -> int:
     interval = max(0.5, float(args.interval))
     state_dir = default_state_dir()
-    lock_handle = try_acquire_watch_lock(state_dir / "watch.lock")
+    explicit_socket = Path(args.socket) if args.socket else None
+    sock_path = explicit_socket if explicit_socket is not None else resolve_socket_path(state_dir)
+    lock_handle = try_acquire_watch_lock(lock_path_for_socket(state_dir, sock_path))
     if lock_handle is None:
         return 0
 
@@ -927,11 +1139,12 @@ def cmd_watch(args: argparse.Namespace) -> int:
     if prev_cpu is not None:
         stop_event.wait(timeout=0.12)
     first_tick = True
-    publisher = MetadataPublisher(resolve_socket_path(state_dir))
+    publisher = MetadataPublisher(sock_path)
 
     try:
         while not stop_event.is_set():
-            publisher.socket_path = resolve_socket_path(state_dir)
+            if explicit_socket is None:
+                publisher.socket_path = resolve_socket_path(state_dir)
             curr_cpu = read_proc_stat()
             cpu_pct = (
                 compute_cpu_pct(prev_cpu, curr_cpu)
@@ -945,13 +1158,11 @@ def cmd_watch(args: argparse.Namespace) -> int:
             c_drive = read_c_drive_stats()
             tokens = build_tokens(cpu_pct, mem, gpu, c_drive)
 
-            try:
-                publisher.publish(tokens, force=False)
-                consecutive_failures = 0
-            except SocketRpcError:
-                consecutive_failures += 1
-                if consecutive_failures >= 6:
-                    break
+            consecutive_failures = watch_publish_tick(
+                publisher, tokens, consecutive_failures
+            )
+            if consecutive_failures >= 6:
+                break
 
             stop_event.wait(timeout=interval)
     finally:
@@ -990,6 +1201,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     watch_p = sub.add_parser("watch", help="Run the 3s system stats watcher loop.")
     watch_p.add_argument("--interval", type=float, default=3.0)
+    watch_p.add_argument("--socket", type=str, default=None)
 
     once_p = sub.add_parser("once", help="Sample once and optionally publish.")
     once_p.add_argument("--force", action="store_true")

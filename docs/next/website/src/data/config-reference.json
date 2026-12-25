@@ -1098,7 +1098,7 @@
           "key": "ui.sidebar.agents.footer_bar_gap",
           "type": "integer",
           "default": "0",
-          "description": "Blank rows, 0 to 2, left in the terminal's default colors between the panes and the bottom footer line. Used only while footer_position = \"bottom\" draws the line; on a short screen the gap shrinks before the last pane row does."
+          "description": "Blank rows, 0 to 2, left in the terminal's default colors between the panes and the bottom footer line. Used while any bottom footer band (footer with footer_position = \"bottom\" or footer_sub) is drawn; on a short screen the gap shrinks before the last pane row does."
         },
         {
           "key": "ui.sidebar.agents.footer_sub",

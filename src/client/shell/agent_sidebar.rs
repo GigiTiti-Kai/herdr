@@ -24,6 +24,8 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
     /// One entry per configured footer row (empty when this agent resolves none).
     pub(super) footer: Vec<Vec<crate::ui::ResolvedToken>>,
+    /// One entry per configured `footer_sub` row (empty when unconfigured or unresolved).
+    pub(super) footer_sub: Vec<Vec<crate::ui::ResolvedToken>>,
     /// The pane's repository, set only in a space whose agents span several.
     pub(super) repo: Option<AgentRepo>,
     /// Index into `rows` of the repository heading, drawn at the title indent.
@@ -327,14 +329,22 @@ fn split_pinned_agents(
     (0, pinned_height)
 }
 
-fn footer_from_rows(
+pub(super) type FooterBands = (
+    Vec<Vec<crate::ui::ResolvedToken>>,
+    Vec<Vec<crate::ui::ResolvedToken>>,
+);
+
+fn resolve_footer_rows<'a>(
+    configured: &[Vec<crate::config::AgentSidebarToken>],
     snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    rows: &[AgentRow],
+    candidates: impl IntoIterator<Item = &'a [Vec<crate::ui::ResolvedToken>]>,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
+    if configured.is_empty() {
+        return Vec::new();
+    }
     crate::ui::sidebar_agent_footer_rows(
-        &config.agents.footer,
-        rows.iter().map(|row| row.footer.as_slice()),
+        configured,
+        candidates,
         snapshot
             .workspaces
             .iter()
@@ -342,21 +352,52 @@ fn footer_from_rows(
     )
 }
 
-/// The footer for the bottom band, picked the way the Agent panel picks it.
-pub(super) fn bar_footer_rows(
+fn footer_from_rows(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    rows: &[AgentRow],
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
-    footer_from_rows(snapshot, config, &agent_rows(snapshot, config, None, None))
+    resolve_footer_rows(
+        &config.agents.footer,
+        snapshot,
+        rows.iter().map(|row| row.footer.as_slice()),
+    )
 }
 
-/// Draw the footer rows side by side on one line: `row │ row`, cut on the right.
-pub(super) fn render_footer_bar(
+/// The primary and secondary bottom bands, sharing one pass over `agent_rows`.
+pub(super) fn bar_footer_bands(
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    want_primary: bool,
+    want_sub: bool,
+) -> FooterBands {
+    if !want_primary && !want_sub {
+        return (Vec::new(), Vec::new());
+    }
+    let rows = agent_rows(snapshot, config, None, None);
+    let primary = if want_primary {
+        footer_from_rows(snapshot, config, &rows)
+    } else {
+        Vec::new()
+    };
+    let sub = if want_sub {
+        resolve_footer_rows(
+            &config.agents.footer_sub,
+            snapshot,
+            rows.iter().map(|row| row.footer_sub.as_slice()),
+        )
+    } else {
+        Vec::new()
+    };
+    (primary, sub)
+}
+
+/// Draw footer rows side by side on one line: `row │ row`, cut on the right.
+fn render_footer_line(
     buffer: &mut Buffer,
     area: Rect,
     footer: &[Vec<crate::ui::ResolvedToken>],
     config: &ClientShellConfig,
-    hits: &mut ShellHitMap,
 ) {
     if area.is_empty() {
         return;
@@ -397,8 +438,39 @@ pub(super) fn render_footer_bar(
         ));
     }
     Paragraph::new(Line::from(spans)).render(area, buffer);
+}
+
+/// Draw the primary bottom footer band and record its click target when active.
+pub(super) fn render_footer_bar(
+    buffer: &mut Buffer,
+    area: Rect,
+    footer: &[Vec<crate::ui::ResolvedToken>],
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    if area.is_empty() {
+        return;
+    }
+    render_footer_line(buffer, area, footer, config);
     if config.mouse_capture && config.agents.footer_click_action().is_some() {
         hits.agent_footer = area;
+    }
+}
+
+/// Draw the secondary bottom sub-footer band and record its click target when active.
+pub(super) fn render_footer_sub_bar(
+    buffer: &mut Buffer,
+    area: Rect,
+    footer: &[Vec<crate::ui::ResolvedToken>],
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    if area.is_empty() {
+        return;
+    }
+    render_footer_line(buffer, area, footer, config);
+    if config.mouse_capture && config.agents.footer_sub_click_action().is_some() {
+        hits.agent_footer_sub = area;
     }
 }
 
@@ -795,14 +867,28 @@ pub(super) fn agent_row(
         canonical_agent,
         tokens: &no_tokens,
     };
-    let footer = crate::ui::sidebar_agent_footer_candidates(
-        &config.agents.footer,
-        &crate::ui::AgentTokenContext {
-            tokens: &tokens,
-            ..base
-        },
-        state_text,
-    );
+    let footer_context = crate::ui::AgentTokenContext {
+        tokens: &tokens,
+        ..base
+    };
+    let footer = if config.agents.footer.is_empty() {
+        Vec::new()
+    } else {
+        crate::ui::sidebar_agent_footer_candidates(
+            &config.agents.footer,
+            &footer_context,
+            state_text,
+        )
+    };
+    let footer_sub = if config.agents.footer_sub.is_empty() {
+        Vec::new()
+    } else {
+        crate::ui::sidebar_agent_footer_candidates(
+            &config.agents.footer_sub,
+            &footer_context,
+            state_text,
+        )
+    };
     let folded = workspace_folded(config, folds, &workspace.workspace_id, &workspace.label);
     // The repository heading names the repo, so the card's rows drop the
     // server's `$repo` copy of it. The footer above keeps it.
@@ -834,6 +920,7 @@ pub(super) fn agent_row(
         toggle_row,
         rows,
         footer,
+        footer_sub,
         repo,
         repo_heading_row: None,
     })
@@ -1037,6 +1124,7 @@ mod tests {
             toggle_row: None,
             rows,
             footer: Vec::new(),
+            footer_sub: Vec::new(),
             repo: None,
             repo_heading_row: None,
         };

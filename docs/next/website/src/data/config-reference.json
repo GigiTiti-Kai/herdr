@@ -1098,7 +1098,19 @@
           "key": "ui.sidebar.agents.footer_bar_gap",
           "type": "integer",
           "default": "0",
-          "description": "Blank rows, 0 to 2, left in the terminal's default colors between the panes and the bottom footer line. Used only while footer_position = \"bottom\" draws the line; on a short screen the gap shrinks before the last pane row does."
+          "description": "Blank rows, 0 to 2, left in the terminal's default colors between the panes and the bottom footer line. Used while any bottom footer band (footer with footer_position = \"bottom\" or footer_sub) is drawn; on a short screen the gap shrinks before the last pane row does."
+        },
+        {
+          "key": "ui.sidebar.agents.footer_sub",
+          "type": "list of token rows",
+          "default": "[]",
+          "description": "Optional second one-line bottom band drawn below the bottom footer line (or directly below footer_bar_gap when footer_position = \"sidebar\" or footer is empty), right of the sidebar. Same token syntax, styles, rules, 64-row and 16-token limits, and agent-then-workspace resolution as ui.sidebar.agents.footer, with rows joined by │ and blank spacer rows skipped. Not used on narrow screens."
+        },
+        {
+          "key": "ui.sidebar.agents.footer_sub_plugin_action",
+          "type": "string",
+          "default": "unset",
+          "description": "Plugin action run when the bottom footer_sub line is clicked, written like the command of a plugin_action key binding (for example \"herdr-system-stats.refresh\"). Runs on the selected machine and briefly flashes only the footer_sub line in reverse video. Unset or blank leaves footer_sub unclickable."
         },
         {
           "key": "ui.sidebar.agents.folded_rows",

@@ -499,6 +499,16 @@ pub struct AgentsSidebarConfig {
     /// (0 to 2). Only applies while the band is drawn.
     #[serde(deserialize_with = "deserialize_footer_bar_gap")]
     pub footer_bar_gap: u16,
+    /// Fork-only. Optional second one-line bottom band drawn below `footer`
+    /// (or directly below `footer_bar_gap` when `footer` is not in the bottom
+    /// bar). Same syntax and resolution as `footer`, up to 64 rows.
+    #[serde(deserialize_with = "deserialize_agent_footer_rows")]
+    pub footer_sub: AgentSidebarRows,
+    /// Fork-only. Plugin action run when `footer_sub` is clicked, named like a
+    /// `plugin_action` key command (`plugin.action`). Unset or blank leaves
+    /// the sub-footer unclickable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub footer_sub_plugin_action: Option<String>,
     /// Fork-only. Rows used instead of `rows`/`rows_by_agent` for an agent whose
     /// space is folded. Same syntax as `rows`. Empty disables folding.
     #[serde(deserialize_with = "deserialize_sidebar_rows")]
@@ -549,6 +559,19 @@ impl AgentsSidebarConfig {
             .map(str::trim)
             .filter(|action| !action.is_empty())
     }
+
+    /// True when the secondary sub-footer band is drawn along the bottom.
+    pub(crate) fn footer_sub_in_bottom_bar(&self) -> bool {
+        !self.footer_sub.is_empty()
+    }
+
+    /// The sub-footer's click action, or `None` when the sub-footer is inert.
+    pub(crate) fn footer_sub_click_action(&self) -> Option<&str> {
+        self.footer_sub_plugin_action
+            .as_deref()
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+    }
 }
 
 impl Default for AgentsSidebarConfig {
@@ -569,6 +592,8 @@ impl Default for AgentsSidebarConfig {
             footer_plugin_action: None,
             footer_position: AgentFooterPositionConfig::Sidebar,
             footer_bar_gap: 0,
+            footer_sub: Vec::new(),
+            footer_sub_plugin_action: None,
             folded_rows: Vec::new(),
             fold_toggle_token: None,
             start_folded: Vec::new(),
@@ -640,6 +665,10 @@ mod tests {
             config.agents.footer_position,
             AgentFooterPositionConfig::Sidebar
         );
+        assert!(config.agents.footer_sub.is_empty());
+        assert!(!config.agents.footer_sub_in_bottom_bar());
+        assert_eq!(config.agents.footer_sub_plugin_action, None);
+        assert_eq!(config.agents.footer_sub_click_action(), None);
         assert!(config.agents.pinned.is_empty());
         assert!(config.agents.folded_rows.is_empty());
         assert_eq!(config.agents.fold_toggle_token, None);
@@ -768,6 +797,102 @@ mod tests {
             toml::from_str::<SidebarConfig>(&encoded).unwrap(),
             configured
         );
+    }
+
+    #[test]
+    fn footer_sub_and_plugin_action_parse_validate_and_trim() {
+        let config: crate::config::Config = toml::from_str(
+            r##"
+[ui.sidebar.agents]
+footer_sub = [
+  [{ token = "$sys_title", fg = "#bac2de", bold = true, dim = false }],
+  [{ token = "$sys_cpu_lbl", fg = "#e9e9f0" }, { token = "$sys_cpu", fg = "#82d978", rules = [{ contains = "100%", fg = "#f16f7e" }] }],
+]
+footer_sub_plugin_action = " herdr-system-stats.refresh "
+"##,
+        )
+        .expect("footer_sub config");
+
+        let agents = &config.ui.sidebar.agents;
+        assert_eq!(agents.footer_sub.len(), 2);
+        assert!(agents.footer_sub_in_bottom_bar());
+        assert_eq!(
+            agents.footer_sub_click_action(),
+            Some("herdr-system-stats.refresh")
+        );
+        let (token, style) = agents.footer_sub[0][0].parts();
+        assert_eq!(token, &AgentSidebarToken::Custom("sys_title".into()));
+        assert_eq!(style.bold, Some(true));
+        assert_eq!(style.dim, Some(false));
+        assert_eq!(
+            agents.footer_sub[1][1]
+                .style_for_value("▰▰▰▰▰▰ 100%")
+                .unwrap()
+                .fg
+                .unwrap()
+                .ratatui(),
+            ratatui::style::Color::Rgb(0xf1, 0x6f, 0x7e)
+        );
+
+        for blank in ["\"\"", "\"   \""] {
+            let parsed: crate::config::Config = toml::from_str(&format!(
+                "[ui.sidebar.agents]\nfooter_sub_plugin_action = {blank}\n"
+            ))
+            .expect("blank footer_sub_plugin_action");
+            assert_eq!(parsed.ui.sidebar.agents.footer_sub_click_action(), None);
+        }
+        assert!(toml::from_str::<crate::config::Config>(
+            "[ui.sidebar.agents]\nfooter_sub_plugin_action = 1\n"
+        )
+        .is_err());
+
+        let encoded_default = toml::to_string(&SidebarConfig::default()).unwrap();
+        assert!(
+            !encoded_default.contains("footer_sub_plugin_action"),
+            "{encoded_default}"
+        );
+
+        let footer_rows = |count| {
+            std::iter::repeat_n("[\"$x\"]", count)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let max_input = format!(
+            "[ui.sidebar.agents]\nfooter_sub = [{}]\n",
+            footer_rows(MAX_AGENT_FOOTER_ROWS)
+        );
+        let max_cfg = toml::from_str::<crate::config::Config>(&max_input).expect("64-row sub");
+        assert_eq!(
+            max_cfg.ui.sidebar.agents.footer_sub.len(),
+            MAX_AGENT_FOOTER_ROWS
+        );
+
+        let too_many_rows = footer_rows(MAX_AGENT_FOOTER_ROWS + 1);
+        let too_many_tokens = std::iter::repeat_n("\"$x\"", MAX_SIDEBAR_TOKENS_PER_ROW + 1)
+            .collect::<Vec<_>>()
+            .join(",");
+        for bad in [
+            format!("[{too_many_rows}]"),
+            format!("[[{too_many_tokens}]]"),
+            "[[\"nope\"]]".to_string(),
+        ] {
+            let input = format!("[ui.sidebar.agents]\nfooter_sub = {bad}\n");
+            assert!(
+                toml::from_str::<crate::config::Config>(&input).is_err(),
+                "accepted footer_sub {bad}"
+            );
+        }
+
+        // Exact snippet emitted by `fork/system-stats/system_stats.py configure --print`.
+        let plugin_snippet = include_str!("../../fork/system-stats/herdr-plugin.toml");
+        assert!(plugin_snippet.contains("id = \"herdr-system-stats\""));
+        let generated_toml = r##"[ui.sidebar.agents]
+footer_sub = [[{ token = "$sys_title", fg = "#bac2de", bold = true, dim = false }], [{ token = "$sys_cpu_lbl", fg = "#e9e9f0" }, { token = "$sys_cpu", fg = "#82d978", rules = [{ contains = "100%", fg = "#f16f7e" }, { contains = "▱ 9", fg = "#f16f7e" }, { contains = "▰ 9", fg = "#f16f7e" }, { contains = "▱ 8", fg = "#e4b957" }, { contains = "▰ 8", fg = "#e4b957" }, { contains = "▱ 7", fg = "#e4b957" }, { contains = "▰ 7", fg = "#e4b957" }] }], [{ token = "$sys_mem_lbl", fg = "#e9e9f0" }, { token = "$sys_mem", fg = "#82d978", rules = [{ contains = "100%", fg = "#f16f7e" }, { contains = "▱ 9", fg = "#f16f7e" }, { contains = "▰ 9", fg = "#f16f7e" }, { contains = "▱ 8", fg = "#e4b957" }, { contains = "▰ 8", fg = "#e4b957" }, { contains = "▱ 7", fg = "#e4b957" }, { contains = "▰ 7", fg = "#e4b957" }] }, { token = "$sys_mem_sub", fg = "#bac2de" }], [{ token = "$sys_gpu_lbl", fg = "#e9e9f0" }, { token = "$sys_gpu", fg = "#82d978", rules = [{ contains = "100%", fg = "#f16f7e" }, { contains = "▱ 9", fg = "#f16f7e" }, { contains = "▰ 9", fg = "#f16f7e" }, { contains = "▱ 8", fg = "#e4b957" }, { contains = "▰ 8", fg = "#e4b957" }, { contains = "▱ 7", fg = "#e4b957" }, { contains = "▰ 7", fg = "#e4b957" }] }, { token = "$sys_gpu_sub", fg = "#bac2de" }], [{ token = "$sys_c_lbl", fg = "#e9e9f0" }, { token = "$sys_c", fg = "#82d978", rules = [{ contains = "100%", fg = "#f16f7e" }, { contains = "▱ 9", fg = "#f16f7e" }, { contains = "▰ 9", fg = "#f16f7e" }, { contains = "▱ 8", fg = "#e4b957" }, { contains = "▰ 8", fg = "#e4b957" }, { contains = "▱ 7", fg = "#e4b957" }, { contains = "▰ 7", fg = "#e4b957" }] }, { token = "$sys_c_sub", fg = "#bac2de" }]] # herdr-system-stats-footer-sub
+footer_sub_plugin_action = "herdr-system-stats.refresh"
+"##;
+        let parsed_generated: crate::config::Config =
+            toml::from_str(generated_toml).expect("plugin configure snippet parses");
+        assert_eq!(parsed_generated.ui.sidebar.agents.footer_sub.len(), 5);
     }
 
     #[test]

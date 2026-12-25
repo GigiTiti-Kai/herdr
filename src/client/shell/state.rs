@@ -63,7 +63,10 @@ pub(super) struct ClientShellLayout {
     /// One-line band under the pane surface for the agent footer; empty unless
     /// `footer_position = "bottom"` with a non-empty footer.
     pub footer_bar: Rect,
-    /// Blank, uncolored rows directly above `footer_bar`; empty without a band.
+    /// Optional second one-line bottom band below `footer_bar` (or directly
+    /// below `footer_gap` when `footer_bar` is empty) for `footer_sub`.
+    pub footer_sub_bar: Rect,
+    /// Blank, uncolored rows directly above the bottom footer band(s); empty without a band.
     pub footer_gap: Rect,
 }
 
@@ -114,6 +117,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_sort_toggle: Rect,
     /// The visible Agent panel footer, set only when a footer click action exists.
     pub(super) agent_footer: Rect,
+    /// The visible secondary bottom sub-footer, set only when `footer_sub_plugin_action` exists.
+    pub(super) agent_footer_sub: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
@@ -959,6 +964,8 @@ pub(crate) struct ClientShellState {
     pub(super) selection_highlight_clear_deadline: Option<std::time::Instant>,
     /// The agent footer stays highlighted until this instant after a click.
     pub(super) agent_footer_flash_until: Option<std::time::Instant>,
+    /// The secondary sub-footer stays highlighted until this instant after a click.
+    pub(super) agent_footer_sub_flash_until: Option<std::time::Instant>,
     pub(super) word_selection_gesture: Option<ClientWordSelection>,
     pub(super) word_selection_generation: u64,
     pub(super) copy_mode: Option<ClientCopyModeState>,
@@ -1134,6 +1141,7 @@ impl ClientShellState {
             selection_highlight_clear_deadline: None,
             agent_titles: Default::default(),
             agent_footer_flash_until: None,
+            agent_footer_sub_flash_until: None,
             word_selection_gesture: None,
             word_selection_generation: 0,
             copy_mode: None,
@@ -1960,22 +1968,41 @@ impl ClientShellState {
         self.agent_footer_flash_until = Some(now + AGENT_FOOTER_FLASH);
     }
 
+    /// Start the short highlight that confirms a secondary sub-footer click.
+    pub(super) fn flash_agent_footer_sub(&mut self, now: std::time::Instant) {
+        self.agent_footer_sub_flash_until = Some(now + AGENT_FOOTER_FLASH);
+    }
+
     pub(crate) fn tick_agent_footer_flash(&mut self, now: std::time::Instant) -> bool {
+        let mut expired = false;
         if self
             .agent_footer_flash_until
             .is_some_and(|deadline| now >= deadline)
         {
             self.agent_footer_flash_until = None;
-            return true;
+            expired = true;
         }
-        false
+        if self
+            .agent_footer_sub_flash_until
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.agent_footer_sub_flash_until = None;
+            expired = true;
+        }
+        expired
     }
 
-    /// Paint the footer reversed while the click highlight lasts.
+    /// Paint any clicked footer band reversed while its highlight lasts.
     pub(super) fn paint_agent_footer_flash(&self, buffer: &mut Buffer) {
         if self.agent_footer_flash_until.is_some() && !self.hits.agent_footer.is_empty() {
             buffer.set_style(
                 self.hits.agent_footer.intersection(buffer.area),
+                Style::default().add_modifier(Modifier::REVERSED),
+            );
+        }
+        if self.agent_footer_sub_flash_until.is_some() && !self.hits.agent_footer_sub.is_empty() {
+            buffer.set_style(
+                self.hits.agent_footer_sub.intersection(buffer.area),
                 Style::default().add_modifier(Modifier::REVERSED),
             );
         }
@@ -1987,6 +2014,7 @@ impl ClientShellState {
             .into_iter()
             .chain(self.selection_repaint_deadline)
             .chain(self.agent_footer_flash_until)
+            .chain(self.agent_footer_sub_flash_until)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

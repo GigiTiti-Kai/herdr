@@ -1,0 +1,19 @@
+id = "herdr-system-stats"
+name = "Herdr System Stats"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Lightweight CPU, Memory, GPU, and C: drive usage bar for the bottom sub-footer."
+platforms = ["linux"]
+
+[[startup]]
+command = ["sh", "-c", "exec python3 \"$HERDR_PLUGIN_ROOT/system_stats.py\" startup"]
+
+[[actions]]
+id = "refresh"
+title = "Refresh system stats"
+command = ["sh", "-c", "exec python3 \"$HERDR_PLUGIN_ROOT/system_stats.py\" once --force"]
+
+[[actions]]
+id = "configure"
+title = "Configure footer_sub for system stats"
+command = ["sh", "-c", "python3 \"$HERDR_PLUGIN_ROOT/system_stats.py\" configure --apply && \"${HERDR_BIN_PATH:-herdr}\" server reload-config && exec python3 \"$HERDR_PLUGIN_ROOT/system_stats.py\" startup"]

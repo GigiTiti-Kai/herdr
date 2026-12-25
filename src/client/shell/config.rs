@@ -414,6 +414,7 @@ impl ClientShellConfig {
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
                 footer_bar: Rect::default(),
+                footer_sub_bar: Rect::default(),
                 footer_gap: Rect::default(),
             };
         }
@@ -432,19 +433,28 @@ impl ClientShellConfig {
             sidebar_width.clamp(min, max)
         }
         .min(cols.saturating_sub(1));
-        // The band is reserved even with no values so pane height does not follow them.
+        // The bands are reserved even with no values so pane height does not follow them.
         let footer_height = u16::from(rows > 1 && self.agents.footer_in_bottom_bar());
-        // Give up gap rows before the last pane row.
-        let gap_height = if footer_height > 0 {
-            self.agents.footer_bar_gap.min(rows - footer_height - 1)
+        let footer_sub_height =
+            u16::from(rows > 1 + footer_height && self.agents.footer_sub_in_bottom_bar());
+        let band_height = footer_height + footer_sub_height;
+        // Give up gap rows first, then footer_sub, before the last pane row.
+        let gap_height = if band_height > 0 {
+            self.agents.footer_bar_gap.min(rows - band_height - 1)
         } else {
             0
         };
         let sidebar_rows = rows;
-        let rows = rows - footer_height - gap_height;
+        let rows = rows - band_height - gap_height;
         let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
         let footer_gap = Rect::new(main.x, rows, main.width, gap_height);
         let footer_bar = Rect::new(main.x, rows + gap_height, main.width, footer_height);
+        let footer_sub_bar = Rect::new(
+            main.x,
+            rows + gap_height + footer_height,
+            main.width,
+            footer_sub_height,
+        );
         let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
@@ -474,6 +484,7 @@ impl ClientShellConfig {
             mobile_header: Rect::default(),
             pane_surface,
             footer_bar,
+            footer_sub_bar,
             footer_gap,
         }
     }
@@ -515,7 +526,7 @@ mod tests {
         next.ui.tab_bar_position = TabBarPositionConfig::Bottom;
         next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
-        next.ui.sidebar.agents = toml::from_str("rows = [[{ token = 'machine', rules = [{ equals = 'Local', bold = true }] }]]\nrow_gap = 2\nfooter_position = 'bottom'").unwrap();
+        next.ui.sidebar.agents = toml::from_str("rows = [[{ token = 'machine', rules = [{ equals = 'Local', bold = true }] }]]\nrow_gap = 2\nfooter_position = 'bottom'\nfooter_sub = [['$sys_cpu']]\nfooter_sub_plugin_action = 'herdr-system-stats.refresh'").unwrap();
         next.keys.prefix = crate::config::BindingConfig::one("ctrl+a");
 
         let diagnostics = shell.apply_live_config(&next, &[], &[]);
@@ -535,6 +546,11 @@ mod tests {
         assert_eq!(
             shell.agents.footer_position,
             crate::config::AgentFooterPositionConfig::Bottom
+        );
+        assert_eq!(shell.agents.footer_sub.len(), 1);
+        assert_eq!(
+            shell.agents.footer_sub_click_action(),
+            Some("herdr-system-stats.refresh")
         );
         assert_eq!(
             shell.agents.rows[0][0]
@@ -644,6 +660,72 @@ mod tests {
         let tiny = layout(Bottom, true, TabBarPositionConfig::Top, 100, 2, 2);
         assert!(tiny.footer_gap.is_empty());
         assert_eq!(tiny.pane_surface.height, 1);
+    }
+
+    #[test]
+    fn footer_sub_bar_sits_beneath_footer_or_alone_and_shrinks_before_footer_and_panes() {
+        let layout = |position, footer: bool, sub: bool, cols, rows, gap| {
+            let mut config = Config::default();
+            config.ui.sidebar.agents.footer_position = position;
+            config.ui.sidebar.agents.footer_bar_gap = gap;
+            if footer {
+                config.ui.sidebar.agents.footer =
+                    vec![vec![crate::config::AgentSidebarToken::Custom("a".into())]];
+            }
+            if sub {
+                config.ui.sidebar.agents.footer_sub =
+                    vec![vec![crate::config::AgentSidebarToken::Custom("b".into())]];
+            }
+            ClientShellConfig::from_config(&config).layout(cols, rows, false, 2, 24)
+        };
+        use crate::config::AgentFooterPositionConfig::{Bottom, Sidebar};
+
+        // `footer_sub` alone while primary `footer` stays in the sidebar.
+        let sub_only = layout(Sidebar, true, true, 100, 30, 1);
+        assert!(sub_only.footer_bar.is_empty());
+        assert_eq!(sub_only.footer_gap, Rect::new(24, 28, 76, 1));
+        assert_eq!(sub_only.footer_sub_bar, Rect::new(24, 29, 76, 1));
+        assert_eq!(sub_only.pane_surface, Rect::new(24, 1, 76, 27));
+        assert_eq!(sub_only.sidebar.height, 30);
+
+        // Both bands + gap = 1: gap at y=27, footer at y=28, footer_sub at y=29.
+        let both = layout(Bottom, true, true, 100, 30, 1);
+        assert_eq!(both.footer_gap, Rect::new(24, 27, 76, 1));
+        assert_eq!(both.footer_bar, Rect::new(24, 28, 76, 1));
+        assert_eq!(both.footer_sub_bar, Rect::new(24, 29, 76, 1));
+        assert_eq!(both.pane_surface, Rect::new(24, 1, 76, 26));
+
+        // Narrow screen disables both bottom bands and gap.
+        let narrow = layout(Bottom, true, true, 20, 30, 2);
+        assert!(narrow.footer_gap.is_empty());
+        assert!(narrow.footer_bar.is_empty());
+        assert!(narrow.footer_sub_bar.is_empty());
+
+        // Short screens (rows = 4, 3, 2, 1) with gap = 2 and both bands configured:
+        // gap shrinks first, then footer_sub_bar, then footer_bar, never stealing the last pane row.
+        let r4 = layout(Bottom, true, true, 100, 4, 2);
+        assert_eq!(r4.pane_surface.height, 1);
+        assert_eq!(r4.footer_gap, Rect::new(24, 1, 76, 1));
+        assert_eq!(r4.footer_bar, Rect::new(24, 2, 76, 1));
+        assert_eq!(r4.footer_sub_bar, Rect::new(24, 3, 76, 1));
+
+        let r3 = layout(Bottom, true, true, 100, 3, 2);
+        assert_eq!(r3.pane_surface.height, 1);
+        assert!(r3.footer_gap.is_empty());
+        assert_eq!(r3.footer_bar, Rect::new(24, 1, 76, 1));
+        assert_eq!(r3.footer_sub_bar, Rect::new(24, 2, 76, 1));
+
+        let r2 = layout(Bottom, true, true, 100, 2, 2);
+        assert_eq!(r2.pane_surface.height, 1);
+        assert!(r2.footer_gap.is_empty());
+        assert_eq!(r2.footer_bar, Rect::new(24, 1, 76, 1));
+        assert!(r2.footer_sub_bar.is_empty());
+
+        let r1 = layout(Bottom, true, true, 100, 1, 2);
+        assert_eq!(r1.pane_surface.height, 1);
+        assert!(r1.footer_gap.is_empty());
+        assert!(r1.footer_bar.is_empty());
+        assert!(r1.footer_sub_bar.is_empty());
     }
 
     #[test]

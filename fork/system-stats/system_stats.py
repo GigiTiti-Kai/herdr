@@ -113,6 +113,8 @@ def default_config_path() -> Path:
 
 
 def atomic_write_text(path: Path, content: str) -> None:
+    if path.is_symlink():
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", dir=str(path.parent), text=True

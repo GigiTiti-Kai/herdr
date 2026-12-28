@@ -1,7 +1,7 @@
 id = "agy"
-version = "2026.12.04.1"
+version = "2026.12.28.1"
 min_engine_version = 1
-updated_at = "2026-12-04T00:00:00Z"
+updated_at = "2026-12-28T00:00:00Z"
 aliases = ["antigravity", "antigravity-cli"]
 
 # Evidence: Antigravity CLI 1.2.17 live pane reads, plus reporter captures
@@ -22,9 +22,7 @@ aliases = ["antigravity", "antigravity-cli"]
 # directly under the prompt box's bottom border. The idle footer reads
 # "? for shortcuts".
 #
-# Background tasks and subagents show "· N task(s)" in the footer and a task
-# panel under the prompt box. Once the agent is back at its prompt they do
-# not count as working.
+# A task count alone does not distinguish subagents from shells or timers.
 
 [[rules]]
 id = "permission_prompt"
@@ -78,6 +76,16 @@ priority = 100
 region = "bottom_non_empty_lines(12)"
 visible_working = true
 line_regex = ['^\s*[\u2801-\u28FF]+\s+\S']
+
+# Antigravity CLI 1.6.4 keeps timed Agent rows between the last two
+# horizontal rules while the parent prompt is ready for input.
+[[rules]]
+id = "background_subagents_working"
+state = "working"
+priority = 90
+region = "prompt_box_body"
+visible_working = true
+line_regex = ['^\s*[●○]\s+Agent\(.+\)\s+·\s+(?:.+\s+·\s+)?(?:\d+[hms])+\s*$']
 
 # Antigravity CLI 1.5.23 lists running background shells and timers in a
 # panel between the prompt box and a closing rule, newest first, one

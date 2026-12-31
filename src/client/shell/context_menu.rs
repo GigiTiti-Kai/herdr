@@ -50,8 +50,8 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::Tab { .. } => vec![
                 item("New tab", Action::NewTab),
                 item("Rename", Action::Rename),
-                transfer,
                 item("Close", Action::Close),
+                transfer,
             ],
             ClientContextMenuTarget::Pane {
                 source_pane_id,

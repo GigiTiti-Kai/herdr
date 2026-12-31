@@ -45,6 +45,7 @@ const CLIENT_SHELL_METHODS: &[&str] = &[
     "tab.focus",
     "tab.move",
     "tab.rename",
+    "tab.transfer",
     "workspace.close",
     "workspace.create",
     "workspace.focus",
@@ -306,6 +307,10 @@ mod tests {
         assert_eq!(
             actual.remove("plugin.action.invoke").as_deref(),
             Some("c9d7a501da3edf6e53e723a825554ff318664b3a4d80a572f448d10629462ae0")
+        );
+        assert_eq!(
+            actual.remove("tab.transfer").as_deref(),
+            Some("07260c59a9224f760f885d458aefb2364b663de322d8aa4851df79d6ab0c7436")
         );
 
         assert_eq!(

@@ -4373,6 +4373,48 @@
           ],
           "type": "object"
         },
+        "TabTransferParams": {
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "tabs": {
+              "items": {
+                "$ref": "#/schemas/request/$defs/TabTransferSelection"
+              },
+              "type": "array"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "tabs",
+            "label"
+          ],
+          "type": "object"
+        },
+        "TabTransferSelection": {
+          "additionalProperties": false,
+          "properties": {
+            "pane_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "tab_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab_id",
+            "pane_ids"
+          ],
+          "type": "object"
+        },
         "ToastHerdrPosition": {
           "enum": [
             "top-left",
@@ -5233,6 +5275,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/TabMoveParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tab.transfer",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabTransferParams"
             }
           },
           "required": [
@@ -9453,6 +9511,22 @@
             },
             {
               "properties": {
+                "transfer": {
+                  "$ref": "#/schemas/success_response/$defs/TabTransferResult"
+                },
+                "type": {
+                  "const": "tab_transfer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "transfer"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "tabs": {
                   "items": {
                     "$ref": "#/schemas/success_response/$defs/TabInfo"
@@ -10622,6 +10696,65 @@
             "focused",
             "pane_count",
             "agent_status"
+          ],
+          "type": "object"
+        },
+        "TabTransferResult": {
+          "properties": {
+            "tabs": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/TransferredTab"
+              },
+              "type": "array"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "tabs"
+          ],
+          "type": "object"
+        },
+        "TransferredPane": {
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "previous_pane_id": {
+              "type": "string"
+            },
+            "terminal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "previous_pane_id",
+            "pane_id",
+            "terminal_id"
+          ],
+          "type": "object"
+        },
+        "TransferredTab": {
+          "properties": {
+            "panes": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/TransferredPane"
+              },
+              "type": "array"
+            },
+            "previous_tab_id": {
+              "type": "string"
+            },
+            "tab_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "previous_tab_id",
+            "tab_id",
+            "panes"
           ],
           "type": "object"
         },

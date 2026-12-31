@@ -2,6 +2,74 @@ use super::*;
 use crate::input::TerminalKey;
 
 #[test]
+fn tab_transfer_key_default() {
+    let mut state = super::chrome_context::transfer_shell();
+    state.snapshot.as_mut().unwrap().focused_tab_id = Some("tab_2".into());
+    let outcome = state.handle_input_bytes(b"\x02m");
+    assert!(outcome.actions.is_empty());
+    let Some(ClientShellOverlay::TabTransfer(picker)) = &state.overlay else {
+        panic!("expected the tab transfer picker");
+    };
+    assert_eq!(picker.selected, 1);
+    assert!(picker.rows[picker.selected].checked);
+    assert_eq!(picker.tabs, 1);
+}
+
+#[test]
+fn tab_transfer_key_conflict() {
+    let config: Config = toml::from_str(
+        r#"
+[[keys.command]]
+key = "prefix+m"
+command = "echo lower"
+
+[[keys.command]]
+key = "prefix+shift+m"
+command = "echo upper"
+"#,
+    )
+    .unwrap();
+    let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = crate::app::App::new(
+        &config,
+        crate::app::AppPolicy::TEST,
+        None,
+        api_rx,
+        crate::api::EventHub::default(),
+    );
+    let mut projection = snapshot();
+    let profile = config.local_keybindings_profile_toml().unwrap();
+    projection.commands = app.client_shell_command_manifest();
+    assert_eq!(projection.commands.len(), 2);
+    for (source, profile) in [
+        (ClientShellKeybindingSource::Local, profile.as_str()),
+        (ClientShellKeybindingSource::Endpoint, profile.as_str()),
+        // Older endpoints publish the commands without the new action in their profile.
+        (
+            ClientShellKeybindingSource::Endpoint,
+            "[keys]\nprefix = \"ctrl+b\"",
+        ),
+    ] {
+        projection.server_keybindings_toml = Some(profile.into());
+        let mut state = ClientShellState::new(
+            ClientShellConfig::from_config(&config).with_keybinding_source(source),
+        );
+        state.set_snapshot(Box::new(projection.clone()));
+        state.set_endpoint_methods(Some(vec!["tab.transfer".into(), "command.invoke".into()]));
+        for (keys, command) in [b"\x02m", b"\x02M"].into_iter().zip(&projection.commands) {
+            let outcome = state.handle_input_bytes(keys);
+            let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+                panic!("expected the custom command for {keys:?}");
+            };
+            assert!(
+                matches!(&request.method, crate::api::schema::Method::CommandInvoke(params)
+                if params.command_id == command.command_id)
+            );
+        }
+    }
+}
+
+#[test]
 fn plus_commands_survive_snapshots_and_reload_for_both_keybinding_sources() {
     for source in [
         ClientShellKeybindingSource::Local,

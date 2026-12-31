@@ -308,34 +308,73 @@ impl Workspace {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> Self {
-        let id = generate_workspace_id();
-        let root_pane = moved.pane_id;
         let tab = Tab::from_existing_pane(1, tab_label, moved, events, render_notify, render_dirty);
+        let mut ws = Self::from_existing_tabs(label, identity_cwd, vec![tab], 0);
+        (
+            ws.cached_git_space,
+            ws.cached_auto_label,
+            ws.cached_git_status_key,
+        ) = discover_workspace_git_identity(&ws.identity_cwd);
+        ws.cached_git_branch = git_branch(&ws.identity_cwd);
+        ws
+    }
+
+    /// The caller has validated a nonempty, strictly ascending proper subset.
+    pub(crate) fn split_off_tabs(
+        &mut self,
+        indices: &[usize],
+        label: String,
+        cwd: PathBuf,
+    ) -> Self {
+        let active = indices.binary_search(&self.active_tab).unwrap_or(0);
+        let mut tabs = Vec::with_capacity(indices.len());
+        for &index in indices.iter().rev() {
+            let tab = self.tabs.remove(index);
+            self.adjust_active_tab_after_removal(index);
+            for &id in tab.panes.keys() {
+                self.unregister_pane(id);
+            }
+            tabs.push(tab);
+        }
+        tabs.reverse();
+        Self::from_existing_tabs(Some(label), cwd, tabs, active)
+    }
+
+    fn from_existing_tabs(
+        label: Option<String>,
+        identity_cwd: PathBuf,
+        mut tabs: Vec<Tab>,
+        active_tab: usize,
+    ) -> Self {
         let mut public_pane_numbers = HashMap::new();
-        public_pane_numbers.insert(root_pane, 1);
-        let (cached_git_space, cached_auto_label, cached_git_status_key) =
-            discover_workspace_git_identity(&identity_cwd);
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            tab.number = index + 1;
+            for id in tab.layout.pane_ids() {
+                public_pane_numbers.insert(id, public_pane_numbers.len() + 1);
+            }
+        }
         Self {
-            id,
+            id: generate_workspace_id(),
             custom_name: label,
             identity_cwd: identity_cwd.clone(),
             cached_identity_cwd: identity_cwd.clone(),
-            cached_auto_label,
-            cached_git_status_key,
+            // Tab transfers defer repository discovery to the background Git refresh.
+            cached_auto_label: fallback_label_from_cwd(&identity_cwd),
+            cached_git_status_key: identity_cwd.clone(),
             cached_status_cwd: identity_cwd.clone(),
             cached_foreground_worktree: None,
-            cached_git_branch: git_branch(&identity_cwd),
+            cached_git_branch: None,
             cached_git_ahead_behind: None,
-            cached_git_space,
+            cached_git_space: None,
             worktree_space: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
+            next_public_pane_number: public_pane_numbers.len() + 1,
             public_pane_numbers,
-            next_public_pane_number: 2,
             public_numbers_unsaved: false,
-            next_public_tab_number: 2,
-            tabs: vec![tab],
-            active_tab: 0,
+            next_public_tab_number: tabs.len() + 1,
+            tabs,
+            active_tab,
             #[cfg(test)]
             test_runtimes: HashMap::new(),
         }

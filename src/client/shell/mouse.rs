@@ -1479,6 +1479,10 @@ impl ClientShellState {
             }
             return;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::TabTransfer(_))) {
+            self.route_tab_transfer_mouse(mouse, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
             let row_hit = self
                 .hits
@@ -1898,6 +1902,17 @@ impl ClientShellState {
                     }
                 }
                 if !self.config.mouse_capture {
+                    return;
+                }
+                if let Some((endpoint_id, pane_id)) = self.endpoint_agent_at(point).or_else(|| {
+                    self.hits
+                        .agents
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .map(|(_, pane_id)| (self.active_endpoint_id.clone(), pane_id.clone()))
+                }) {
+                    self.open_agent_transfer_menu(endpoint_id, pane_id, mouse.column, mouse.row);
+                    outcome.repaint = true;
                     return;
                 }
                 let workspace_id = (!self.sidebar_collapsed)

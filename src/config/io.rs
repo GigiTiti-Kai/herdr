@@ -886,6 +886,19 @@ mod tests {
     }
 
     #[test]
+    fn tab_transfer_guard_is_optional_in_server_config() {
+        assert!(Config::default().server.tab_move_guard.is_none());
+        let loaded =
+            load_live_config_from_str("[server]\ntab_move_guard = '/test/guard with spaces'")
+                .unwrap();
+        assert!(loaded.diagnostics.is_empty());
+        assert_eq!(
+            loaded.config.server.tab_move_guard.as_deref(),
+            Some(Path::new("/test/guard with spaces"))
+        );
+    }
+
+    #[test]
     fn load_live_config_parses_session_section() {
         let loaded = load_live_config_from_str(
             r#"

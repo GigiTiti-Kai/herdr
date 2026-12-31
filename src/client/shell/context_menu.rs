@@ -5,7 +5,9 @@ impl ClientContextMenuOverlay {
         use ClientContextMenuAction as Action;
 
         let item = |label, action| ClientContextMenuItem { label, action };
+        let transfer = item("Move tabs to new space…", Action::MoveTabs);
         match &self.target {
+            ClientContextMenuTarget::Agent { .. } => vec![transfer],
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -48,6 +50,7 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::Tab { .. } => vec![
                 item("New tab", Action::NewTab),
                 item("Rename", Action::Rename),
+                transfer,
                 item("Close", Action::Close),
             ],
             ClientContextMenuTarget::Pane {
@@ -192,6 +195,7 @@ impl ClientShellState {
             return;
         };
         match menu.target {
+            ClientContextMenuTarget::Agent { tab_id } => self.open_tab_transfer(tab_id),
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -287,6 +291,11 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         use crate::api::schema::{Method, TabTarget};
+
+        if action == ClientContextMenuAction::MoveTabs {
+            self.open_tab_transfer(tab_id);
+            return;
+        }
 
         self.push_endpoint_method(
             Method::TabFocus(TabTarget {

@@ -568,6 +568,11 @@ impl ClientShellState {
         matches!(
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
+                | Some(ClientShellOverlay::TabTransfer(TabTransferPicker {
+                    name_focused: true,
+                    request_id: None,
+                    ..
+                }))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
                         creating: false,

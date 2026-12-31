@@ -190,8 +190,15 @@ impl Config {
 }
 
 pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybindConfig, String> {
-    let config = toml::from_str::<Config>(profile)
+    let mut config = toml::from_str::<Config>(profile)
         .map_err(|err| format!("invalid keybinding profile: {err}"))?;
+    // Older servers may publish a custom prefix+m command separately from the profile.
+    if !config
+        .keys
+        .key_field_is_user_configured("move_tabs_to_new_space")
+    {
+        config.keys.move_tabs_to_new_space = BindingConfig::empty();
+    }
     config
         .live_keybinds_with_diagnostics()
         .map(|(keybinds, _diagnostics)| keybinds)

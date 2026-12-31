@@ -64,6 +64,19 @@ headless_rows = 50
 
 只有一个客户端连接时,所有标签页都会采用它的尺寸。连接多个客户端时,每个正在查看的标签页会采用最后聚焦、选择或操作它的客户端尺寸。当只剩一个客户端时,所有标签页会立即恢复为该客户端的尺寸。没有客户端连接时,现有窗格 PTY 会保留最后的尺寸,新的无客户端布局会使用配置的回退值。
 
+## 移动标签页前的监控检查
+
+要将整个标签页移至新工作区，请先在标签页所在的服务器上启动监控。将 `server.tab_move_guard` 设为可信可执行文件的绝对路径，该程序会检查每个选中终端的监控状态。更改设置后请重启服务器。
+
+```toml
+[server]
+tab_move_guard = "/opt/herdr-commander/bin/hc-tab-move"
+```
+
+请使用实际安装路径。使用 `hc-tab-move` 时，全量监控程序和阻塞状态监控程序都必须与它使用相同的主目录、套接字和看板。如果服务器未声明支持 `tab.transfer`，选择窗口将无法打开。如果未设置检查程序或无法确认监控已就绪，所有标签页都会留在原处。
+
+移动后，标签页和窗格的公开 ID 会改变。只要同一终端仍在同一服务器上运行，监控就会通过 `terminal_id` 继续跟踪它。此机制无法保证外部通知送达，也无法保证重启后终端身份不变。检查协议和 ID 映射见[套接字 API](/zh-cn/docs/socket-api/#将标签页移至新工作区)。
+
 ## 终端默认值
 
 设置 Herdr 创建新交互式窗格时使用的可执行文件：
@@ -173,6 +186,8 @@ resize_pane_right = "ctrl+shift+alt+right"
 按键字符串支持普通按键、`ctrl+a`、`shift+n`、`alt+1`、`cmd+k` 等修饰组合键，以及 `enter`、`tab`、`esc`、`left`、`right`、`up`、`down` 等特殊键。也支持 `minus`、`comma`、`ampersand`、`plus`、`backtick` 等命名标点。直接绑定 `n` 这样的普通可打印键并不安全，因为它会拦截输入；除非你有意设置直接绑定，否则请使用 `prefix+n`。`navigate_workspace_*` 和 `navigate_pane_*` 字段仅在导航模式中生效，可以使用 `j` 或 `k` 等普通按键；它们不得使用 `prefix+`、`esc`、`enter`、`tab`、`shift+tab`、`left`、`right`，也不得使用无修饰键的 `1` 到 `9`。左右方向键是向左和向右导航窗格的永久别名。这些导航模式快捷键独立于 `focus_pane_down = "prefix+j"` 等通用动作绑定；两者使用同一按键时，打开导航模式后，导航模式快捷键优先。Alt、Cmd/Super 以及带修饰键的标点取决于你的终端和 tmux 设置。
 
 如果你已有旧的自定义按键绑定，并想使用新的默认值，请运行 `herdr config reset-keys`。Herdr 会备份 `config.toml`，移除 `[keys]` 和 `[[keys.command]]`，并在重启或执行 `herdr server reload-config` 后使用内置的 v2 默认值。
+
+用 `keys.move_tabs_to_new_space` 更改打开标签页移动窗口的快捷键。已绑定到 `prefix+m` 的 `[[keys.command]]` 优先于默认操作。可以为移动窗口设置其他快捷键，也可以使用右键菜单。`prefix+shift+m` 的绑定不受影响。
 
 ## 索引跳转
 

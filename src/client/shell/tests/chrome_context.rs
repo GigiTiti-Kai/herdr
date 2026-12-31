@@ -528,3 +528,329 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
             if params.workspace_id == "ws_1" && !params.close_group
     ));
 }
+
+#[test]
+fn tab_transfer_picker_tab_menu() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_methods(Some(vec!["tab.transfer".into()]));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("frame");
+    let tab = state.hits.tabs[0].0;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: tab.x,
+        row: tab.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+        panic!("tab menu");
+    };
+    assert!(menu
+        .items()
+        .iter()
+        .any(|item| item.label == "Move tabs to new space…"));
+}
+
+pub(super) fn transfer_shell() -> ClientShellState {
+    let mut view = snapshot();
+    view.workspaces.push(ClientShellWorkspace {
+        workspace_id: "ws_2".into(),
+        label: "client-shell-2".into(),
+        focused: false,
+        ..view.workspaces[0].clone()
+    });
+    for number in 2..=3 {
+        let tab_id = format!("tab_{number}");
+        view.tabs.push(ClientShellTab {
+            tab_id: tab_id.clone(),
+            number,
+            label: "chat".into(),
+            focused: false,
+            ..view.tabs[0].clone()
+        });
+        view.panes.push(ClientShellPane {
+            pane_id: format!("pane_{number}"),
+            tab_id,
+            focused: false,
+            ..view.panes[0].clone()
+        });
+    }
+    for id in ["pane_4", "pane_5"] {
+        view.panes.push(ClientShellPane {
+            pane_id: id.into(),
+            ..view.panes[1].clone()
+        });
+    }
+    for id in ["pane_2", "pane_4"] {
+        view.agents.push(ClientShellAgent {
+            pane_id: id.into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_2".into(),
+            name: Some("Agy".into()),
+            display_agent: None,
+            agent: Some("agy".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Idle,
+            state_change_seq: 0,
+            state_labels: vec![],
+            tokens: vec![
+                ("session_title".into(), "research".into()),
+                (
+                    "quota_topic".into(),
+                    if id == "pane_2" { "review" } else { " " }.into(),
+                ),
+            ],
+            focused: false,
+        });
+    }
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(view));
+    state.set_endpoint_methods(Some(vec!["tab.transfer".into(), "tab.focus".into()]));
+    state.set_pane_surface(surface());
+    state.compose(120, 44).unwrap();
+    state
+}
+
+fn transfer_click(
+    state: &mut ClientShellState,
+    rect: Rect,
+    button: MouseButton,
+) -> ClientShellInput {
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(button),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::empty(),
+    })])
+}
+
+#[test]
+fn tab_transfer_picker_card_and_sidebar_group_all_panes_without_focus() {
+    for from_agent in [false, true] {
+        let mut state = transfer_shell();
+        let target = if from_agent {
+            state.hits.agents[1].0
+        } else {
+            state.hits.workspace_tabs[1].0
+        };
+        assert!(transfer_click(&mut state, target, MouseButton::Right)
+            .actions
+            .is_empty());
+        state.compose(120, 44).unwrap();
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+            panic!("no menu")
+        };
+        let index = menu
+            .items()
+            .iter()
+            .position(|i| i.label == "Move tabs to new space…")
+            .unwrap();
+        let item = state.hits.context_menu_rows[index].0;
+        assert!(transfer_click(&mut state, item, MouseButton::Left)
+            .actions
+            .is_empty());
+        let frame = state.compose(120, 44).unwrap();
+        let text = frame_rows(&frame).join("\n");
+        for expected in [
+            "[x] 2  chat",
+            "[ ] 3  chat",
+            "review · research",
+            "Agy + Agy + shell",
+            "1 tab · 3 panes",
+            "client-shell-3",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert_eq!(state.hits.worktree_rows.len(), 3);
+        let result = state.handle_input_bytes(b"\r\r");
+        let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+            panic!("send exactly once")
+        };
+        let crate::api::schema::Method::TabTransfer(params) = &request.method else {
+            panic!("transfer")
+        };
+        assert_eq!(params.tabs.len(), 1);
+        assert_eq!(params.tabs[0].tab_id, "tab_2");
+        assert_eq!(params.tabs[0].pane_ids, ["pane_2", "pane_4", "pane_5"]);
+        assert_eq!(params.label, "client-shell-3");
+        assert!(state.handle_input_bytes(b"\x1b").actions.is_empty());
+        assert!(state.overlay.is_some());
+    }
+}
+
+#[test]
+fn tab_transfer_picker_small_screen_navigation_name_and_cancel() {
+    let mut state = transfer_shell();
+    state.open_tab_transfer("tab_3".into());
+    let text = frame_rows(&state.compose(38, 10).unwrap()).join("\n");
+    assert!(text.contains("[x] 3"), "{text}");
+    assert!(state.handle_input_bytes(b" \r").actions.is_empty());
+    let text = frame_rows(&state.compose(38, 10).unwrap()).join("\n");
+    assert!(text.contains("Select at least one tab"), "{text}");
+    assert!(state
+        .handle_input_bytes(b" \x1b[A \x1b[A \r")
+        .actions
+        .is_empty());
+    let text = frame_rows(&state.compose(38, 10).unwrap()).join("\n");
+    assert!(text.contains("Leave at least one tab"), "{text}");
+    let row = state.hits.worktree_rows[0].0;
+    transfer_click(&mut state, row, MouseButton::Left);
+    state.handle_input_bytes(b"\tmy space");
+    let frame = state.compose(38, 10).unwrap();
+    assert!(frame_rows(&frame).join("\n").contains("my space"));
+    let primary = state.hits.overlay_primary;
+    let result = transfer_click(&mut state, primary, MouseButton::Left);
+    let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+        panic!("send once")
+    };
+    let crate::api::schema::Method::TabTransfer(params) = &request.method else {
+        panic!("transfer")
+    };
+    assert_eq!(params.label, "my space");
+    assert_eq!(
+        params
+            .tabs
+            .iter()
+            .map(|t| t.tab_id.as_str())
+            .collect::<Vec<_>>(),
+        ["tab_2", "tab_3"]
+    );
+
+    let mut state = transfer_shell();
+    state.open_tab_transfer("tab_1".into());
+    state.compose(38, 10).unwrap();
+    let cancel = state.hits.overlay_cancel;
+    assert!(transfer_click(&mut state, cancel, MouseButton::Left)
+        .actions
+        .is_empty());
+    assert!(state.overlay.is_none());
+    state.open_tab_transfer("tab_1".into());
+    assert!(state.handle_input_bytes(b"\x1b").actions.is_empty());
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn tab_transfer_picker_checks_endpoint_capability_and_late_response() {
+    let mut state = transfer_shell();
+    let rect = state.hits.agents[0].0;
+    state.hits.endpoint_agents.push((
+        rect,
+        ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate()),
+        "pane_2".into(),
+    ));
+    for _ in 0..2 {
+        assert!(transfer_click(&mut state, rect, MouseButton::Right)
+            .actions
+            .is_empty());
+        assert!(state.overlay.is_none());
+        assert!(state.visible_endpoint_notice.take().is_some());
+    }
+    for methods in [None, Some(vec!["tab.focus".into()])] {
+        state.set_endpoint_methods(methods);
+        state.open_tab_transfer("tab_1".into());
+        assert!(state.overlay.is_none());
+    }
+    let mut state = transfer_shell();
+    state.open_tab_transfer("tab_2".into());
+    let result = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+        panic!("transfer")
+    };
+    state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("endpoint_timeout".into()),
+            message: "timeout".into(),
+        }),
+    );
+    assert!(state.overlay.is_none());
+    assert!(state.visible_endpoint_notice.is_some());
+    state.open_tab_transfer("tab_1".into());
+    let late = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::TabTransfer {
+            transfer: crate::api::schema::TabTransferResult {
+                workspace_id: "ws_3".into(),
+                tabs: vec![],
+            },
+        }),
+    );
+    assert!(!late.0 && late.1.is_empty());
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::TabTransfer(_))
+    ));
+}
+
+#[test]
+fn tab_transfer_picker_generation_and_snapshot_membership() {
+    let mut state = transfer_shell();
+    state.open_tab_transfer("tab_2".into());
+    let mut updated = state.snapshot.clone().unwrap();
+    updated.revision += 1;
+    updated.panes.pop();
+    state.set_snapshot(updated.clone());
+    let result = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+        panic!("transfer")
+    };
+    let crate::api::schema::Method::TabTransfer(params) = &request.method else {
+        panic!("transfer")
+    };
+    assert_eq!(
+        params.tabs[0].pane_ids.len(),
+        3,
+        "send opening membership so server can reject changed tabs"
+    );
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 2, updated);
+    state.open_tab_transfer("tab_3".into());
+    assert!(
+        !state
+            .handle_endpoint_result(
+                "boot-1",
+                &request.id,
+                Ok(crate::api::schema::ResponseResult::TabTransfer {
+                    transfer: crate::api::schema::TabTransferResult {
+                        workspace_id: "ws_3".into(),
+                        tabs: vec![]
+                    }
+                })
+            )
+            .0
+    );
+    let Some(ClientShellOverlay::TabTransfer(picker)) = &state.overlay else {
+        panic!("current picker")
+    };
+    assert_eq!(picker.selected, 2);
+}
+
+#[test]
+fn tab_transfer_picker_timeout_reports_only_known_source_membership() {
+    let mut state = transfer_shell();
+    state.open_tab_transfer("tab_2".into());
+    let result = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+        panic!("transfer")
+    };
+    let mut updated = state.snapshot.clone().unwrap();
+    updated.revision += 1;
+    updated.tabs.remove(1);
+    state.set_snapshot(updated);
+    let (repaint, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("endpoint_timeout".into()),
+            message: "timeout".into(),
+        }),
+    );
+    assert!(repaint && actions.is_empty());
+    let notice = state.visible_endpoint_notice.unwrap();
+    assert_eq!(notice.title, "Move unconfirmed");
+    assert!(notice.body.contains("0 of 1"));
+}

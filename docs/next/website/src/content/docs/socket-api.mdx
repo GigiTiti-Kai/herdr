@@ -102,7 +102,7 @@ Raw socket method names use dot notation:
 | Session | `session.snapshot` |
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
-| Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
+| Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.transfer`, `tab.close` |
 | Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Dock | `dock.set_width` |
@@ -176,6 +176,20 @@ pane.
 ```
 
 Clients can treat `offset_from_bottom == 0` as at-bottom state.
+
+### Moving tabs to a new space
+
+Use `tab.transfer` only when the server advertises it. The method moves whole tabs from one workspace to a new one on the same server, preserving display order, pane layout and running processes. Leave at least one tab in the source. If unsupported, disable the action. `tab.move` only reorders tabs within a workspace.
+
+Send the current public IDs for every pane in each selected tab and a nonblank name without control characters.
+
+```json
+{"id":"move","method":"tab.transfer","params":{"workspace_id":"w1","tabs":[{"tab_id":"w1:t2","pane_ids":["w1:p2","w1:p3"]}],"label":"Review"}}
+```
+
+The server sends the [configured guard](/docs/configuration/#tab-transfer-guard) one JSON line on stdin followed by EOF. It contains `v` (1), `socket`, `workspace_id` and `tabs`. Each tab contains `tab_id` and `panes` with `pane_id` and `terminal_id`. The guard must confirm monitoring for all terminals, write only `{"v":1,"ready":true}` to stdout (4096 bytes maximum) and exit 0 within 10 seconds. A missing or failed guard returns `tab_transfer_guard_denied`. Stale selections and tabs with plugin panes also abort the entire move.
+
+On success, `result.type` is `tab_transfer`. Read the destination from `result.transfer.workspace_id`. Each entry in `result.transfer.tabs` maps `previous_tab_id` to `tab_id`. Its `panes` map `previous_pane_id` to `pane_id` and retain `terminal_id`. Track that terminal only while it runs on the same server. The guard cannot guarantee external notification delivery or identity after restart. If the reply is lost, refresh `session.snapshot` and check the current IDs before retrying.
 
 ### Pane graphics
 

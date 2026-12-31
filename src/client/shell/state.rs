@@ -314,6 +314,7 @@ pub(super) enum ClientShellOverlayKind {
     ConfirmClose,
     Help,
     Navigator,
+    TabTransfer,
     WorktreeCreate,
     WorktreeOpen,
     WorktreeRemove,
@@ -546,6 +547,7 @@ pub(super) enum ClientContextMenuAction {
     RemoveWorktree,
     ToggleGroup,
     NewTab,
+    MoveTabs,
     RenamePane,
     ClearPaneName,
     SwapWithFocusedPane,
@@ -558,6 +560,9 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    Agent {
+        tab_id: String,
+    },
     Workspace {
         workspace_id: String,
         is_git: bool,
@@ -617,6 +622,7 @@ pub(super) enum ClientShellOverlay {
     ConfirmClose(ClientConfirmCloseOverlay),
     Help(ClientHelpOverlay),
     Navigator(ClientNavigatorOverlay),
+    TabTransfer(TabTransferPicker),
     WorktreeCreate(ClientWorktreeCreateOverlay),
     WorktreeOpen(ClientWorktreeOpenOverlay),
     WorktreeRemove(ClientWorktreeRemoveOverlay),
@@ -635,6 +641,7 @@ impl ClientShellOverlay {
             Self::ConfirmClose(_) => ClientShellOverlayKind::ConfirmClose,
             Self::Help(_) => ClientShellOverlayKind::Help,
             Self::Navigator(_) => ClientShellOverlayKind::Navigator,
+            Self::TabTransfer(_) => ClientShellOverlayKind::TabTransfer,
             Self::WorktreeCreate(_) => ClientShellOverlayKind::WorktreeCreate,
             Self::WorktreeOpen(_) => ClientShellOverlayKind::WorktreeOpen,
             Self::WorktreeRemove(_) => ClientShellOverlayKind::WorktreeRemove,
@@ -647,6 +654,9 @@ impl ClientShellOverlay {
 
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
+    TabTransfer {
+        revision: u64,
+    },
     Generic,
     ProductAnnouncementDismiss {
         version: String,
@@ -1406,6 +1416,12 @@ impl ClientShellState {
         // Screen revisions restart per connection. Keep the displayed surface for selection
         // content comparisons, but retire speculative frames from the old connection.
         if generation_changed {
+            if matches!(
+                self.overlay,
+                Some(ClientShellOverlay::TabTransfer(_) | ClientShellOverlay::ContextMenu(_))
+            ) {
+                self.overlay = None;
+            }
             self.pending_pane_surface = None;
         }
         self.active_snapshot_generation = generation;

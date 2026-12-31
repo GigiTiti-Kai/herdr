@@ -449,6 +449,12 @@ impl ClientShellState {
             return true;
         }
         match self.overlay.as_mut() {
+            Some(ClientShellOverlay::TabTransfer(picker))
+                if picker.name_focused && picker.request_id.is_none() =>
+            {
+                picker.name.insert(text);
+                true
+            }
             Some(ClientShellOverlay::Rename(rename)) => {
                 rename.input.insert(text);
                 true
@@ -599,6 +605,10 @@ impl ClientShellState {
             return;
         }
 
+        if matches!(self.overlay, Some(ClientShellOverlay::TabTransfer(_))) {
+            self.route_tab_transfer_key(key, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
             match key.code {
                 KeyCode::Esc => {

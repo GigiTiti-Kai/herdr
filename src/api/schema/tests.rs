@@ -1459,3 +1459,19 @@ fn pane_link_resolve_round_trips() {
         result
     );
 }
+
+#[test]
+fn tab_transfer_accepts_only_selection_and_label() {
+    let mut request = serde_json::json!({
+        "id": "move", "method": "tab.transfer",
+        "params": {"workspace_id":"w1", "label":"new", "tabs":[{"tab_id":"w1:t2","pane_ids":["w1:p2"]}]}
+    });
+    let parsed: Request = serde_json::from_value(request.clone()).unwrap();
+    assert!(crate::api::request_changes_ui(&parsed));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), request);
+    for field in ["socket", "tab_move_guard"] {
+        request["params"][field] = "/forbidden".into();
+        assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+        request["params"].as_object_mut().unwrap().remove(field);
+    }
+}

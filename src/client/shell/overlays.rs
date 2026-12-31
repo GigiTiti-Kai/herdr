@@ -62,6 +62,7 @@ pub(crate) fn render_client_overlay(
             render_release_notes_overlay(b, v, &s.update_install_command, p)
         }
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
+        ClientShellOverlay::TabTransfer(v) => render_tab_transfer(b, v, p),
         ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p),
         ClientShellOverlay::Navigator(v) => {
@@ -1314,4 +1315,149 @@ fn render_confirm_close_overlay(
         cursor: None,
         ..OverlayRender::default()
     })
+}
+
+fn render_tab_transfer(
+    b: &mut Buffer,
+    picker: &TabTransferPicker,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    let height = (picker.rows.len() * 2 + 7).min(27) as u16;
+    let area = if b.area.height < 10 || b.area.width < 30 {
+        b.area
+    } else {
+        popup(b.area, 84, height)?
+    };
+    let inner = panel(b, area, p.accent, p.panel_bg)?;
+    let base = Style::default().fg(p.text).bg(p.panel_bg);
+    let selected = Style::default().fg(contrast(p)).bg(p.accent);
+    let muted = base.fg(p.subtext0);
+    let mut result = OverlayRender {
+        area,
+        ..Default::default()
+    };
+    if !TabTransferPicker::fits(area.width, area.height) {
+        let hint = if picker.request_id.is_some() {
+            "Moving…"
+        } else {
+            "Resize or Esc"
+        };
+        put_text(b, inner.x, inner.y, inner.width, hint, base);
+        return Some(result);
+    }
+    put_text(
+        b,
+        inner.x,
+        inner.y,
+        inner.width,
+        "Move tabs to new space",
+        base.add_modifier(Modifier::BOLD),
+    );
+    let hints = inner.height >= 7;
+    if hints {
+        put_text(
+            b,
+            inner.x,
+            inner.y + 1,
+            inner.width,
+            if inner.width >= 37 {
+                "↑↓ Navigate   Space Toggle   Tab Name"
+            } else {
+                "↑↓  Space ✓  Tab Name"
+            },
+            muted,
+        );
+    }
+    let top = inner.y + 1 + u16::from(hints);
+    let visible = usize::from((inner.bottom() - 3 - top) / 2);
+    let start = picker.selected.saturating_sub(visible - 1);
+    for (i, entry) in picker.rows.iter().enumerate().skip(start).take(visible) {
+        let rect = Rect::new(inner.x, top + 2 * (i - start) as u16, inner.width, 2);
+        let highlight = i == picker.selected && !picker.name_focused;
+        let style = if highlight { selected } else { base };
+        b.set_style(rect, style);
+        let mark = if entry.checked { "[x]" } else { "[ ]" };
+        put_text(
+            b,
+            rect.x,
+            rect.y,
+            rect.width,
+            &format!("{mark} {}", entry.label),
+            style.add_modifier(Modifier::BOLD),
+        );
+        put_text(
+            b,
+            rect.x + 4,
+            rect.y + 1,
+            rect.width - 4,
+            &entry.detail,
+            if highlight { style } else { muted },
+        );
+        result.worktree_rows.push((rect, i));
+    }
+    let y = inner.bottom() - 3;
+    let label = if inner.width >= 30 {
+        "New space  "
+    } else {
+        "Name "
+    };
+    put_text(b, inner.x, y, inner.width, label, muted);
+    let offset = display_width(label);
+    let field = Rect::new(inner.x + offset, y, inner.width - offset, 1);
+    result.worktree_search = field;
+    let busy = picker.request_id.is_some();
+    result.cursor = text_editor::render(b, field, &picker.name, base.bg(p.surface0))
+        .filter(|_| picker.name_focused && !busy);
+    let reason = picker.invalid_reason();
+    let (status, style) = if busy {
+        ("Moving…".to_owned(), base.fg(p.accent))
+    } else if let Some(reason) = reason {
+        let text = if inner.width < 23 && picker.tabs == 0 {
+            "Select a tab"
+        } else if inner.width < 36 && picker.tabs == picker.rows.len() {
+            if inner.width < 22 {
+                "Leave one tab"
+            } else {
+                "Leave at least one tab"
+            }
+        } else {
+            reason
+        };
+        (text.into(), base.fg(p.red))
+    } else {
+        (
+            format!(
+                "{} tab{} · {} pane{}",
+                picker.tabs,
+                if picker.tabs == 1 { "" } else { "s" },
+                picker.panes,
+                if picker.panes == 1 { "" } else { "s" }
+            ),
+            base,
+        )
+    };
+    put_text(b, inner.x, y + 1, inner.width, &status, style);
+    let buttons = row(inner, &[8, 10], 2, inner.height - 1);
+    let [primary, cancel] = buttons.as_slice() else {
+        return None;
+    };
+    if busy {
+        return Some(result);
+    }
+    result.cancel = *cancel;
+    if reason.is_none() {
+        result.primary = *primary;
+    }
+    button(
+        b,
+        *primary,
+        "↵ Move",
+        if result.primary.is_empty() {
+            muted
+        } else {
+            selected.add_modifier(Modifier::BOLD)
+        },
+    );
+    button(b, *cancel, "Esc Cancel", base.bg(p.surface0));
+    Some(result)
 }

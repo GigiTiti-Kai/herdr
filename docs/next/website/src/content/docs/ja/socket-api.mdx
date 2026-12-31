@@ -98,7 +98,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | セッション | `session.snapshot` |
 | ワークスペース | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
-| タブ | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
+| タブ | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.transfer`、`tab.close` |
 | ペイン | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
 | ポップアップ | `popup.close` |
 | レイアウト | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
@@ -146,6 +146,20 @@ macOS では、`pane.send_input`（`pane run` が使用）と `agent.start` は�
 ```
 
 クライアントは `offset_from_bottom == 0` を最下部にいる状態として扱えます。
+
+### タブを新しいワークスペースに移動する
+
+サーバーが `tab.transfer` を公開している場合にだけ、この操作を有効にしてください。同じサーバー上の新しいワークスペースにタブをまとめて移動します。タブの表示順とペインの配置は変わらず、プロセスも動き続けます。移動元には少なくとも 1 枚残してください。`tab.move` は同じワークスペース内での並べ替え専用です。
+
+選択したタブごとに、すべてのペインの現在の公開 ID を指定します。移動先には制御文字を含まない名前を付けてください。空欄や空白だけの名前は使えません。
+
+```json
+{"id":"move","method":"tab.transfer","params":{"workspace_id":"w1","tabs":[{"tab_id":"w1:t2","pane_ids":["w1:p2","w1:p3"]}],"label":"Review"}}
+```
+
+サーバーは[監視を確認するプログラム](/ja/docs/configuration/#タブ移動前の監視チェック)の標準入力に JSON を 1 行書き込み、入力を閉じます。JSON には `v`（1）、`socket`、`workspace_id`、`tabs` が含まれます。各タブは `tab_id` と `panes` を持ち、各ペインには `pane_id` と `terminal_id` があります。プログラムは全端末の監視を確認し、標準出力に `{"v":1,"ready":true}` だけを 4096 バイト以内で書き込み、10 秒以内に終了コード 0 で終了する必要があります。未設定または確認に失敗した場合、サーバーは `tab_transfer_guard_denied` を返します。選択内容が古い場合やプラグインのペインが含まれる場合も、移動をすべて中止します。
+
+成功時の `result.type` は `tab_transfer` です。移動先は `result.transfer.workspace_id` で確認できます。`result.transfer.tabs` の各要素には移動前後の `previous_tab_id` と `tab_id` が入ります。各要素の `panes` には移動前後の `previous_pane_id` と `pane_id`、移動しても変わらない `terminal_id` が入ります。監視が続くのは同じサーバーで同じ端末が動いている間です。外部通知の到達や再起動後の端末の同一性は保証しません。応答が届かなかった場合は、再試行の前に `session.snapshot` を再取得して現在の ID を確認してください。
 
 ### ペイングラフィックス
 

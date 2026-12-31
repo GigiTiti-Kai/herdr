@@ -30,6 +30,7 @@ impl HeadlessServer {
                 return Some((false, client.shell_projection_revision));
             }
             client.shell_surface_active = active;
+            client.shell_surface_epoch = client.shell_surface_epoch.wrapping_add(1);
             client.request_repaint();
             client.shell_graphics_delivery = Default::default();
             // The client drops target effects while its old source frame is frozen. Reset the

@@ -83,6 +83,7 @@ mod notifications;
 mod render;
 mod retained_surface;
 mod surface_interest;
+mod tab_transfer;
 
 // Producers can refill even a bounded channel while it is being drained.
 // Yield to scheduled work and rendering between batches; select! below
@@ -196,6 +197,9 @@ pub struct HeadlessServer {
     // Kept on every platform so dropping HeadlessServer owns API server shutdown.
     #[cfg_attr(windows, allow(dead_code))]
     api_server: Option<api::ServerHandle>,
+    tab_move_guard: Option<(PathBuf, PathBuf)>,
+    pending_tab_transfer: Option<tab_transfer::PendingTransfer>,
+    tab_transfer_sequence: u64,
     #[cfg(unix)]
     client_listener: LocalListener,
     client_socket_path: PathBuf,
@@ -320,7 +324,7 @@ impl HeadlessServer {
     /// 2. Binds the client socket listener
     /// 3. Returns the server ready to run
     pub fn new(
-        app: app::App,
+        mut app: app::App,
         config_diagnostics: &[String],
         api_tx: Option<api::ApiRequestSender>,
         api_server: Option<api::ServerHandle>,
@@ -350,8 +354,15 @@ impl HeadlessServer {
             server_config_diagnostic_summaries(config_diagnostics);
         #[cfg(not(unix))]
         let _ = api_tx;
+        let tab_move_guard = app
+            .tab_move_guard
+            .take()
+            .zip(api_server.as_ref().map(|s| s.path().to_owned()));
         Ok(Self {
             app,
+            tab_move_guard,
+            pending_tab_transfer: None,
+            tab_transfer_sequence: 0,
             #[cfg(unix)]
             api_tx,
             api_server,
@@ -1943,6 +1954,9 @@ impl HeadlessServer {
         }
 
         match ev {
+            ServerEvent::TabTransferChecked { sequence, ready } => {
+                self.finish_tab_transfer(sequence, ready)
+            }
             ServerEvent::ClientConnected {
                 client_id,
                 cols,
@@ -2772,6 +2786,7 @@ impl HeadlessServer {
                 | ServerEvent::ClientShellEndpointResponseChunkReady { .. }
                 | ServerEvent::ClientDisconnected { .. }
                 | ServerEvent::ClientWriterDrained { .. }
+                | ServerEvent::TabTransferChecked { .. }
                 | ServerEvent::QuitSignal
         )
     }

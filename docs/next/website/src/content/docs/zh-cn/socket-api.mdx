@@ -98,7 +98,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | 会话 | `session.snapshot` |
 | 工作区 | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
-| 标签页 | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
+| 标签页 | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.transfer`、`tab.close` |
 | 窗格 | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
 | 弹窗 | `popup.close` |
 | 布局 | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
@@ -146,6 +146,20 @@ CLI 的 `herdr api snapshot` 会把当前 `session.snapshot` 响应输出为 JSO
 ```
 
 客户端可以把 `offset_from_bottom == 0` 视为位于底部。
+
+### 将标签页移至新工作区
+
+仅当服务器声明支持 `tab.transfer` 时才启用此操作。它会将整个标签页移至同一服务器上的新工作区，保留标签页的显示顺序和窗格布局，进程继续运行。原工作区至少要保留一个标签页。`tab.move` 仅用于在同一工作区内调整标签页顺序。
+
+请为每个选中的标签页提供所有窗格当前的公开 ID。新工作区的名称不能为空、仅含空白或包含控制字符。
+
+```json
+{"id":"move","method":"tab.transfer","params":{"workspace_id":"w1","tabs":[{"tab_id":"w1:t2","pane_ids":["w1:p2","w1:p3"]}],"label":"Review"}}
+```
+
+服务器向[监控检查程序](/zh-cn/docs/configuration/#移动标签页前的监控检查)的标准输入写入一行 JSON，然后关闭输入。JSON 包含 `v`（1）、`socket`、`workspace_id` 和 `tabs`。每个标签页包含 `tab_id` 和 `panes`，每个窗格包含 `pane_id` 和 `terminal_id`。程序必须确认所有终端的监控已就绪，仅向标准输出写入 `{"v":1,"ready":true}`（最多 4096 字节），并在 10 秒内以退出码 0 结束。未配置程序或检查失败时，服务器会返回 `tab_transfer_guard_denied`。如果选择已过期或包含插件窗格，整个移动操作也会取消。
+
+成功时，`result.type` 为 `tab_transfer`，目标工作区 ID 位于 `result.transfer.workspace_id`。`result.transfer.tabs` 的每一项将 `previous_tab_id` 映射到 `tab_id`。其中的 `panes` 将 `previous_pane_id` 映射到 `pane_id`，同时保留 `terminal_id`。监控仅在同一终端仍在同一服务器上运行时有效。检查程序无法保证外部通知送达，也无法保证重启后终端身份不变。若未收到响应，请先重新获取 `session.snapshot` 并检查当前 ID，再决定是否重试。
 
 ### 窗格图形
 

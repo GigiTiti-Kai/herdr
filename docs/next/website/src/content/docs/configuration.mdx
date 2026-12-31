@@ -64,6 +64,19 @@ headless_rows = 50
 
 With one attached client, all tabs follow its size. With multiple clients, each viewed tab follows the client that most recently focused, selected, or interacted with it. When all but one client detach, all tabs immediately return to the remaining client's size. When no clients remain, existing pane PTYs retain their last size and new headless layout uses the configured fallback.
 
+## Tab transfer guard
+
+To move whole tabs to a new space, first set up monitoring on the server that owns the tabs. Set `server.tab_move_guard` to the absolute path of a trusted executable that checks every selected terminal. Restart the server after changing this setting.
+
+```toml
+[server]
+tab_move_guard = "/opt/herdr-commander/bin/hc-tab-move"
+```
+
+Use your actual installation path. With `hc-tab-move`, run both the full and blocked watchers with the same home directory, socket and board as the guard. If the server does not advertise `tab.transfer`, the picker is unavailable. If the guard is missing or cannot confirm readiness, no tabs move.
+
+Moving tabs changes their public tab and pane IDs. Monitoring follows each live `terminal_id` on the same server. It does not guarantee external notification delivery or identity after a restart. See the [socket API](/docs/socket-api/#moving-tabs-to-a-new-space) for the guard protocol and ID mapping.
+
 ## Terminal defaults
 
 Set the executable Herdr uses for newly created interactive panes:
@@ -173,6 +186,8 @@ resize_pane_right = "ctrl+shift+alt+right"
 Key strings accept plain keys, modifier combinations such as `ctrl+a`, `shift+n`, `alt+1`, `cmd+k`, and special keys such as `enter`, `tab`, `esc`, `left`, `right`, `up`, `down`, `home`, and `end`. Named punctuation such as `minus`, `comma`, `ampersand`, `plus`, and `backtick` is also accepted. Plain direct printable keys such as `n` are unsafe because they intercept typing; use `prefix+n` unless you intentionally want a direct binding. The `navigate_workspace_*` and `navigate_pane_*` fields are navigate-mode-only and may use plain keys such as `j` or `k`; they must not use `prefix+`, `esc`, `enter`, `tab`, `shift+tab`, `left`, `right`, or unmodified `1` through `9`. Left and right arrows are permanent aliases for pane-left and pane-right navigation. These navigate-mode shortcuts are independent from general action bindings such as `focus_pane_down = "prefix+j"`; when both use the same key, the navigate-mode shortcut wins while navigate mode is open. Alt, Cmd/Super, and punctuation with modifiers depend on your terminal and tmux settings.
 
 If you have old custom keybindings and want the new defaults, run `herdr config reset-keys`. Herdr backs up `config.toml`, removes `[keys]` and `[[keys.command]]`, and uses built-in v2 defaults after restart or `herdr server reload-config`.
+
+The tab picker uses `keys.move_tabs_to_new_space`. An existing `[[keys.command]]` on `prefix+m` takes precedence over this default. Set a different shortcut for the picker or use the right-click menu. The shortcut `prefix+shift+m` is independent.
 
 ## Indexed jumps
 

@@ -38,6 +38,7 @@ pub(crate) enum KeybindAction {
     NextTab,
     MoveTabPrevious,
     MoveTabNext,
+    MoveTabsToNewSpace,
     CloseTab,
     RenamePane,
     FocusPaneLeft,
@@ -120,6 +121,10 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.next_tab, KeybindAction::NextTab),
         (&keybinds.move_tab_previous, KeybindAction::MoveTabPrevious),
         (&keybinds.move_tab_next, KeybindAction::MoveTabNext),
+        (
+            &keybinds.move_tabs_to_new_space,
+            KeybindAction::MoveTabsToNewSpace,
+        ),
         (&keybinds.close_tab, KeybindAction::CloseTab),
         (&keybinds.rename_pane, KeybindAction::RenamePane),
         (&keybinds.edit_scrollback, KeybindAction::EditScrollback),

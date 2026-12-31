@@ -394,6 +394,8 @@ impl ClientWriterQueue {
 /// Internal event sent from client transport threads to the main event loop.
 #[derive(Debug)]
 pub(crate) enum ServerEvent {
+    /// The guard finished for this server-local transfer sequence.
+    TabTransferChecked { sequence: u64, ready: bool },
     /// A new client completed the handshake.
     ClientConnected {
         client_id: u64,

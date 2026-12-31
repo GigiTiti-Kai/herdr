@@ -3,6 +3,23 @@
 The words this fork uses for what the agent sidebar shows about each agent pane,
 so a request like "show the session name" points at one thing.
 
+## Organizing work
+
+**Space**:
+A workspace that groups tabs in Spaces and their agent **Cards** in the
+grouped Agents list.
+_Avoid_: session
+
+**Tab**:
+A group of one or more panes in a **Space**, including their split layout.
+Several agent **Cards** can belong to the same tab.
+_Avoid_: session
+
+**Move tabs to a new space (分離)**:
+Moving one or more whole **Tabs** from one **Space** into a single new
+**Space** while the terminals keep running.
+_Avoid_: detach, ungroup
+
 ## Cards and rows
 
 **Card**:

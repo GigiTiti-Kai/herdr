@@ -14,6 +14,8 @@ mod surface_delta_tests;
 mod surface_interest_tests;
 #[path = "surface_scroll.rs"]
 mod surface_scroll_tests;
+#[cfg(unix)]
+mod tab_transfer;
 
 fn client_shell_projection(
     receiver: &std::sync::mpsc::Receiver<Vec<u8>>,
@@ -105,6 +107,9 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         #[cfg(unix)]
         api_tx: None,
         api_server: None,
+        tab_move_guard: None,
+        pending_tab_transfer: None,
+        tab_transfer_sequence: 0,
         #[cfg(unix)]
         client_listener: listener,
         client_socket_path: socket_path,
